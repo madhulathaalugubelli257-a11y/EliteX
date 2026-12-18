@@ -45,7 +45,7 @@ export default function Contact() {
             {[
               { icon: '📧', title: 'Email', value: 'hello@elitex.app', sub: 'Reply within 24 hrs' },
               { icon: '📞', title: 'Phone', value: '+91 98765 43210', sub: 'Mon–Sat, 9 AM – 6 PM' },
-              { icon: '📍', title: 'Address', value: 'RNS IT Campus, Bangalore', sub: 'Come meet us!' },
+              { icon: '📍', title: 'Address', value: 'Aurora Deemed To Be University', sub: 'Come meet us!' },
             ].map((info) => (
               <div key={info.title} className="contact-info-card card">
                 <span className="contact-info-icon">{info.icon}</span>

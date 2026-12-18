@@ -12,11 +12,17 @@ import { Link }                from 'react-router-dom';
 import LocationPicker   from '../components/LocationPicker';
 import RideTypeSelector from '../components/RideTypeSelector';
 import RideSummary      from '../components/RideSummary';
+import RideCard         from '../components/RideCard';
+import Modal            from '../components/Modal';
+import Toast            from '../components/Toast';
+import LoadingSpinner   from '../components/LoadingSpinner';
 import EmergencyModal   from '../components/EmergencyModal';
 import SOSButton        from '../components/SOSButton';
 
+import { useAuth } from '../context/AuthContext';
 import { useCart } from '../context/CartContext';
 import { useLanguage } from '../context/LanguageContext';
+import { getRidesApi, createRideApi, deleteRideApi } from '../services/api';
 import '../styles/RideFlow.css';
 import '../styles/CampusRide.css'; // keep SOS banner styles
 
@@ -130,8 +136,34 @@ function SuccessScreen({ booking, onBookAgain }) {
 
 // ── Main CampusRide page ───────────────────────────────────────────────────
 export default function CampusRide() {
+  const { user } = useAuth();
   const { addRideBooking } = useCart();
   const { t } = useLanguage();
+
+  // ---- published MongoDB rides state ----
+  const [rides, setRides] = useState([]);
+  const [ridesLoading, setRidesLoading] = useState(true);
+  const [ridesError, setRidesError] = useState('');
+  const [rideSearch, setRideSearch] = useState('');
+  const [rideDate, setRideDate] = useState('');
+  const [rideTime, setRideTime] = useState('');
+  const [maxFare, setMaxFare] = useState('');
+  const [availableOnly, setAvailableOnly] = useState(false);
+  const [publishOpen, setPublishOpen] = useState(false);
+  const [publishing, setPublishing] = useState(false);
+  const [toast, setToast] = useState(null);
+  const [publishForm, setPublishForm] = useState({
+    vehicle: '',
+    vehicleNumber: '',
+    from: '',
+    to: '',
+    date: '',
+    time: '',
+    totalSeats: '3',
+    farePerSeat: '',
+    pooling: true,
+    route: 'Inter-Campus',
+  });
 
   // ---- step state ----
   const [step, setStep] = useState(STEP.LOCATION);
@@ -151,6 +183,81 @@ export default function CampusRide() {
 
   // ---- SOS ----
   const [isEmergencyOpen, setIsEmergencyOpen] = useState(false);
+
+  // Fetch published MongoDB rides with backend search & filter query parameters
+  useEffect(() => {
+    let active = true;
+    const timer = setTimeout(() => {
+      getRidesApi({
+        search: rideSearch.trim() || undefined,
+        date: rideDate.trim() || undefined,
+        time: rideTime.trim() || undefined,
+        maxFare: maxFare !== '' ? maxFare : undefined,
+        availableOnly: availableOnly ? 'true' : undefined,
+      })
+        .then((data) => {
+          if (active) {
+            setRides((data.rides || []).map((r) => ({ ...r, id: r.legacyId ?? r._id })));
+            setRidesError('');
+            setRidesLoading(false);
+          }
+        })
+        .catch((err) => {
+          if (active) {
+            setRidesError(err.message || 'Failed to load published rides.');
+            setRidesLoading(false);
+          }
+        });
+    }, rideSearch || rideDate || rideTime || maxFare ? 200 : 0);
+
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [rideSearch, rideDate, rideTime, maxFare, availableOnly]);
+
+  const handlePublishRide = async (e) => {
+    e.preventDefault();
+    setPublishing(true);
+    try {
+      const res = await createRideApi({
+        ...publishForm,
+        totalSeats: Number(publishForm.totalSeats),
+        availableSeats: Number(publishForm.totalSeats),
+        farePerSeat: Number(publishForm.farePerSeat),
+      });
+      const created = { ...res.ride, id: res.ride.legacyId ?? res.ride._id };
+      setRides((prev) => [created, ...prev]);
+      setPublishOpen(false);
+      setPublishForm({
+        vehicle: '',
+        vehicleNumber: '',
+        from: '',
+        to: '',
+        date: '',
+        time: '',
+        totalSeats: '3',
+        farePerSeat: '',
+        pooling: true,
+        route: 'Inter-Campus',
+      });
+      setToast({ message: 'Ride published to EliteRide!', type: 'success' });
+    } catch (err) {
+      setToast({ message: err.message || 'Failed to publish ride.', type: 'error' });
+    } finally {
+      setPublishing(false);
+    }
+  };
+
+  const handleDeleteOwnRide = async (ride) => {
+    try {
+      await deleteRideApi(ride._id || ride.id);
+      setRides((prev) => prev.filter((r) => (r._id || r.id) !== (ride._id || ride.id)));
+      setToast({ message: 'Ride listing removed.', type: 'success' });
+    } catch (err) {
+      setToast({ message: err.message || 'Could not remove ride.', type: 'error' });
+    }
+  };
 
   // ── Handlers ──────────────────────────────────────────────────────────────
 
@@ -175,18 +282,13 @@ export default function CampusRide() {
     setStep(STEP.SUMMARY);
   };
 
-  // Step 3 (summary) → Step 4 (success): create booking record
-  const handleConfirmBooking = (driver) => {
+  // Step 3 (summary) → Step 4 (success): persist booking record in MongoDB
+  const handleConfirmBooking = async (driver) => {
     const eta = selectedVehicle.baseEta + Math.round(distance / 5);
-    const bookingRecord = {
-      id:           `RIDE-${Date.now()}`,
-      pickupId:     pickup.id,
+    const bookingPayload = {
       pickupName:   pickup.name,
-      destId:       destination.id,
       destName:     destination.name,
-      vehicleId:    selectedVehicle.id,
       vehicleName:  selectedVehicle.name,
-      sharingId:    selectedSharing.id,
       sharingLabel: selectedSharing.label,
       fare,
       distance:     distance.toFixed(1),
@@ -195,12 +297,14 @@ export default function CampusRide() {
       driverAvatar: driver.avatar,
       driverRating: driver.rating,
       driverPlate:  driver.plate,
-      bookedAt:     new Date().toLocaleString('en-IN'),
-      status:       'Confirmed',
     };
-    addRideBooking(bookingRecord); // persist to user-specific localStorage
-    setBooking(bookingRecord);
-    setStep(STEP.SUCCESS);
+    try {
+      const savedBooking = await addRideBooking(bookingPayload);
+      setBooking(savedBooking);
+      setStep(STEP.SUCCESS);
+    } catch (error) {
+      console.error('Ride booking failed:', error.message);
+    }
   };
 
   // Reset entire flow
@@ -284,12 +388,162 @@ export default function CampusRide() {
         {step === STEP.SUCCESS && booking && (
           <SuccessScreen booking={booking} onBookAgain={handleBookAgain} />
         )}
+
+        {/* ── Live Published Campus Rides (MongoDB) ── */}
+        <section style={{ marginTop: '42px' }}>
+          <div className="section-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px', marginBottom: '16px' }}>
+            <div>
+              <h2 style={{ margin: 0 }}>🚗 Published Campus Rides</h2>
+              <p style={{ margin: '4px 0 0', color: 'var(--text-muted)', fontSize: '0.9rem' }}>
+                Browse student-shared rides from MongoDB or publish seats on your own trip
+              </p>
+            </div>
+            <button type="button" className="btn btn-primary" onClick={() => setPublishOpen(true)}>
+              + Publish a Ride
+            </button>
+          </div>
+
+          <div className="card" style={{ padding: '16px', marginBottom: '20px', display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
+            <input
+              type="search"
+              className="input-field"
+              style={{ flex: '1 1 200px' }}
+              placeholder="Search pickup, destination, or driver..."
+              value={rideSearch}
+              onChange={(e) => setRideSearch(e.target.value)}
+            />
+            <input
+              type="text"
+              className="input-field"
+              style={{ width: '130px' }}
+              placeholder="Date"
+              aria-label="Filter by date"
+              value={rideDate}
+              onChange={(e) => setRideDate(e.target.value)}
+            />
+            <input
+              type="text"
+              className="input-field"
+              style={{ width: '120px' }}
+              placeholder="Time"
+              aria-label="Filter by time"
+              value={rideTime}
+              onChange={(e) => setRideTime(e.target.value)}
+            />
+            <input
+              type="number"
+              min="0"
+              className="input-field"
+              style={{ width: '115px' }}
+              placeholder="Max ₹"
+              aria-label="Filter by max fare"
+              value={maxFare}
+              onChange={(e) => setMaxFare(e.target.value)}
+            />
+            <label style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '0.88rem' }}>
+              <input
+                type="checkbox"
+                checked={availableOnly}
+                onChange={(e) => setAvailableOnly(e.target.checked)}
+              />
+              Seats available
+            </label>
+          </div>
+
+          {ridesLoading ? (
+            <LoadingSpinner message="Loading campus rides..." />
+          ) : ridesError ? (
+            <div className="empty-state"><p>{ridesError}</p></div>
+          ) : rides.length === 0 ? (
+            <div className="empty-state">
+              <span className="empty-icon">🛵</span>
+              <h3>No matching rides found</h3>
+              <p>Try clearing filters or publish your own ride.</p>
+            </div>
+          ) : (
+            <div className="grid-3">
+              {rides.map((r) => (
+                <div key={r._id || r.id}>
+                  <RideCard ride={r} />
+                  {user?.id && r.driverUser && String(r.driverUser) === String(user.id) && (
+                    <div style={{ marginTop: '6px', textAlign: 'right' }}>
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-danger"
+                        onClick={() => handleDeleteOwnRide(r)}
+                      >
+                        Remove My Ride
+                      </button>
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
       </div>
+
+      <Modal
+        isOpen={publishOpen}
+        onClose={() => setPublishOpen(false)}
+        title="🚗 Publish a Campus Ride"
+      >
+        <form onSubmit={handlePublishRide} style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+          <div className="admin-two-col" style={{ gap: '10px' }}>
+            <div className="input-group">
+              <label>From</label>
+              <input className="input-field" value={publishForm.from} onChange={(e) => setPublishForm({ ...publishForm, from: e.target.value })} required />
+            </div>
+            <div className="input-group">
+              <label>To</label>
+              <input className="input-field" value={publishForm.to} onChange={(e) => setPublishForm({ ...publishForm, to: e.target.value })} required />
+            </div>
+          </div>
+          <div className="admin-two-col" style={{ gap: '10px' }}>
+            <div className="input-group">
+              <label>Vehicle</label>
+              <input className="input-field" value={publishForm.vehicle} onChange={(e) => setPublishForm({ ...publishForm, vehicle: e.target.value })} required />
+            </div>
+            <div className="input-group">
+              <label>Vehicle Number</label>
+              <input className="input-field" value={publishForm.vehicleNumber} onChange={(e) => setPublishForm({ ...publishForm, vehicleNumber: e.target.value })} required />
+            </div>
+          </div>
+          <div className="admin-two-col" style={{ gap: '10px' }}>
+            <div className="input-group">
+              <label>Date</label>
+              <input className="input-field" placeholder="Today / 2026-12-20" value={publishForm.date} onChange={(e) => setPublishForm({ ...publishForm, date: e.target.value })} required />
+            </div>
+            <div className="input-group">
+              <label>Time</label>
+              <input className="input-field" placeholder="09:00 AM" value={publishForm.time} onChange={(e) => setPublishForm({ ...publishForm, time: e.target.value })} required />
+            </div>
+          </div>
+          <div className="admin-two-col" style={{ gap: '10px' }}>
+            <div className="input-group">
+              <label>Available Seats</label>
+              <input type="number" min="1" max="8" className="input-field" value={publishForm.totalSeats} onChange={(e) => setPublishForm({ ...publishForm, totalSeats: e.target.value })} required />
+            </div>
+            <div className="input-group">
+              <label>Fare per Seat (₹)</label>
+              <input type="number" min="0" className="input-field" value={publishForm.farePerSeat} onChange={(e) => setPublishForm({ ...publishForm, farePerSeat: e.target.value })} required />
+            </div>
+          </div>
+          <div className="rate-modal-actions">
+            <button type="button" className="btn btn-secondary" onClick={() => setPublishOpen(false)}>Cancel</button>
+            <button type="submit" className="btn btn-primary" disabled={publishing}>
+              {publishing ? 'Publishing...' : 'Publish Ride'}
+            </button>
+          </div>
+        </form>
+      </Modal>
 
       <EmergencyModal 
         isOpen={isEmergencyOpen} 
         onClose={() => setIsEmergencyOpen(false)} 
       />
+
+      {toast && <Toast message={toast.message} type={toast.type} onClose={() => setToast(null)} />}
     </div>
   );
 }

@@ -44,7 +44,7 @@
 
 .toast-icon { font-size: 1.1rem; flex-shrink: 0; }
 
-.toast-message { flex: 1; line-height: 1.4; }
+.toast-message { flex: 1; line-height: 1.4; overflow-wrap: anywhere; }
 
 .toast-close {
   background: none;

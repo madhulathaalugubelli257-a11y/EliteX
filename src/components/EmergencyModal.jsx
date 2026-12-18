@@ -34,23 +34,25 @@ const STEPS = {
 
 export default function EmergencyModal({ isOpen, onClose }) {
   const { addSosBooking } = useCart();
-  
+
   const [step, setStep] = useState(STEPS.LOCATION);
-  const [location, setLocation] = useState('Campus Main Gate'); // default mock location
+  const [location, setLocation] = useState('Campus Main Gate');
   const [emergencyType, setEmergencyType] = useState(EMERGENCY_TYPES[0]);
   const [selectedHospital, setSelectedHospital] = useState(null);
-  
-  // Tracking timeline
-  const [trackingStep, setTrackingStep] = useState(0); // 0 to 4
+  const [submitting, setSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState('');
+  const [savedSos, setSavedSos] = useState(null);
+  const [trackingStep, setTrackingStep] = useState(0);
 
-  // Reset modal on open/close
-  useEffect(() => {
-    if (isOpen) {
-      setStep(STEPS.LOCATION);
-      setSelectedHospital(null);
-      setTrackingStep(0);
-    }
-  }, [isOpen]);
+  const handleClose = () => {
+    setStep(STEPS.LOCATION);
+    setSelectedHospital(null);
+    setSubmitting(false);
+    setSubmitError('');
+    setSavedSos(null);
+    setTrackingStep(0);
+    onClose();
+  };
 
   // Handle flow
   const handleFindHospitals = () => setStep(STEPS.HOSPITALS);
@@ -69,20 +71,29 @@ export default function EmergencyModal({ isOpen, onClose }) {
     }
   }, [step]);
 
-  const handleConfirmBooking = () => {
-    const booking = {
-      id: `SOS-${Date.now()}`,
-      hospital: selectedHospital.name,
-      eta: selectedHospital.eta,
-      type: emergencyType,
-      location,
-      driverName: 'Ramesh Singh',
-      driverPlate: 'MH 12 ER 9901',
-      date: new Date().toLocaleString('en-IN'),
-      status: 'Active'
-    };
-    addSosBooking(booking);
-    setStep(STEPS.TRACKING);
+  const handleConfirmBooking = async () => {
+    if (!location.trim() || !selectedHospital) {
+      setSubmitError('Please provide your campus location and select a hospital.');
+      return;
+    }
+
+    setSubmitting(true);
+    setSubmitError('');
+    try {
+      const created = await addSosBooking({
+        location: location.trim(),
+        emergencyType,
+        hospitalName: selectedHospital.name,
+        hospitalContact: selectedHospital.contact,
+        eta: selectedHospital.eta,
+      });
+      setSavedSos(created);
+      setStep(STEPS.TRACKING);
+    } catch (error) {
+      setSubmitError(error.message || 'Failed to record SOS request.');
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   // Tracking animation
@@ -102,7 +113,7 @@ export default function EmergencyModal({ isOpen, onClose }) {
       <div className="emergency-modal">
         <div className="emergency-header">
           <h2>🚨 Emergency SOS</h2>
-          <button className="emergency-close-btn" onClick={onClose}>×</button>
+          <button className="emergency-close-btn" onClick={handleClose}>×</button>
         </div>
 
         {step === STEPS.LOCATION && (
@@ -165,18 +176,32 @@ export default function EmergencyModal({ isOpen, onClose }) {
             </div>
 
             <DriverDetailsCard 
-              driverName="Ramesh Singh"
+              driverName="Campus Medical Desk"
               driverRating="4.9"
-              ambulancePlate="MH 12 ER 9901"
+              ambulancePlate="CAMPUS-SOS-01"
               hospitalName={selectedHospital?.name}
               eta={selectedHospital?.eta}
               isTrackingMode={false}
             />
+
+            <p style={{ color: '#cbd5e1', fontSize: '0.8rem', textAlign: 'center', marginBottom: '12px' }}>
+              Note: Confirming saves a campus SOS log in MongoDB for campus administrators (does not contact live 108/102 emergency dispatch).
+            </p>
+
+            {submitError && (
+              <div className="auth-error" role="alert" style={{ marginBottom: '12px' }}>
+                ❌ {submitError}
+              </div>
+            )}
             
             <div style={{ textAlign: 'center' }}>
-              
-              <button className="emergency-btn-primary" onClick={handleConfirmBooking}>
-                Track Ambulance
+              <button
+                type="button"
+                className="emergency-btn-primary"
+                onClick={handleConfirmBooking}
+                disabled={submitting}
+              >
+                {submitting ? 'Saving SOS Request...' : 'Confirm & Track SOS'}
               </button>
             </div>
           </div>
@@ -184,12 +209,17 @@ export default function EmergencyModal({ isOpen, onClose }) {
 
         {step === STEPS.TRACKING && (
           <div className="step-tracking">
+            {savedSos?.id && (
+              <p style={{ textAlign: 'center', color: '#2ed573', fontWeight: 700, marginTop: 0 }}>
+                SOS ID: {savedSos.id} (Saved to MongoDB)
+              </p>
+            )}
             <AmbulanceTracker trackingStep={trackingStep} />
 
             <DriverDetailsCard 
-              driverName="Ramesh Singh"
+              driverName={savedSos?.driverName || 'Campus Medical Desk'}
               driverRating="4.9"
-              ambulancePlate="MH 12 ER 9901"
+              ambulancePlate={savedSos?.driverPlate || 'CAMPUS-SOS-01'}
               hospitalName={selectedHospital?.name}
               eta={selectedHospital?.eta}
               isTrackingMode={true}

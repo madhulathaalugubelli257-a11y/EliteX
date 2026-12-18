@@ -83,9 +83,128 @@
 
 .order-type-badge { display: flex; align-items: center; gap: 10px; }
 .order-item-count { font-size: 0.82rem; color: var(--text-muted); }
-.order-actions { display: flex; gap: 10px; }
+.order-actions { display: flex; align-items: center; gap: 10px; }
+
+/* Submitted rating display on order card */
+.order-rating-display {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin: 0 24px 16px;
+  padding: 10px 14px;
+  background: var(--bg-secondary);
+  border-radius: var(--radius-sm);
+  font-size: 0.88rem;
+}
+
+.order-rating-stars {
+  color: #f59e0b;
+  letter-spacing: 2px;
+  font-size: 1rem;
+}
+
+.order-rating-score {
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.order-rating-review {
+  color: var(--text-secondary);
+  font-style: italic;
+}
+
+.rated-pill {
+  font-size: 0.8rem;
+  padding: 6px 12px;
+}
+
+/* Rate Order Modal */
+.rate-modal-form {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.rate-modal-form .auth-error {
+  overflow-wrap: anywhere;
+}
+
+.rate-order-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 12px 14px;
+  background: var(--bg-secondary);
+  border-radius: var(--radius-sm);
+  font-size: 0.86rem;
+  color: var(--text-secondary);
+}
+
+.rate-order-meta strong {
+  color: var(--text-primary);
+}
+
+.rate-stars-group label {
+  display: block;
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+  margin-bottom: 8px;
+}
+
+.rate-stars-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.rate-star-btn {
+  background: transparent;
+  border: none;
+  font-size: 1.9rem;
+  line-height: 1;
+  color: var(--text-muted);
+  cursor: pointer;
+  padding: 2px 4px;
+  transition: transform 0.15s ease, color 0.15s ease;
+}
+
+.rate-star-btn.active {
+  color: #f59e0b;
+}
+
+.rate-star-btn:hover {
+  transform: scale(1.15);
+}
+
+.rate-star-btn:focus-visible {
+  outline: 2px solid var(--primary);
+  border-radius: 4px;
+}
+
+.rate-stars-label {
+  margin-left: 8px;
+  font-weight: 700;
+  font-size: 0.9rem;
+  color: var(--text-primary);
+}
+
+.rate-review-textarea {
+  resize: vertical;
+  min-height: 82px;
+  font-family: inherit;
+}
+
+.rate-modal-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 4px;
+}
 
 @media (max-width: 600px) {
   .order-card-header { flex-wrap: wrap; }
   .order-header-right { align-items: flex-start; }
+  .order-rating-display { margin: 0 16px 14px; }
 }

@@ -1,7 +1,7 @@
-// FoodDetail.jsx — Food item detail page using useParams
+// FoodDetail.jsx — Food item detail page using useParams and backend API
 import { useState, useEffect } from 'react';
-import { useParams, Link, useNavigate } from 'react-router-dom';
-import { foodItems } from '../data/foodData';
+import { useParams, Link } from 'react-router-dom';
+import { getFoodByIdApi, getFoodReviewsApi } from '../services/api';
 import { useCart } from '../context/CartContext';
 import Modal from '../components/Modal';
 import Toast from '../components/Toast';
@@ -10,25 +10,47 @@ import '../styles/FoodDetail.css';
 
 export default function FoodDetail() {
   const { id } = useParams(); // Get food item ID from URL
-  const navigate = useNavigate();
   const { addToFoodCart, foodCart } = useCart();
 
   const [item, setItem] = useState(null);
+  const [reviews, setReviews] = useState([]);
+  const [reviewsAvg, setReviewsAvg] = useState(null);
   const [loading, setLoading] = useState(true);
   const [toast, setToast] = useState(null);
   const [groupModal, setGroupModal] = useState(false);
   const [groupSize, setGroupSize] = useState(2);
   const [qty, setQty] = useState(1);
 
-  // Simulate async item fetch with useEffect
+  // Fetch food details and visible student reviews from backend API
   useEffect(() => {
-    setLoading(true);
-    const timer = setTimeout(() => {
-      const found = foodItems.find((f) => f.id === Number(id));
-      setItem(found || null);
-      setLoading(false);
-    }, 600);
-    return () => clearTimeout(timer);
+    let active = true;
+    Promise.all([
+      getFoodByIdApi(id),
+      getFoodReviewsApi(id).catch(() => ({ reviews: [], averageRating: null })),
+    ])
+      .then(([data, revData]) => {
+        if (active && data?.item) {
+          setItem({
+            ...data.item,
+            id: data.item.legacyId ?? data.item._id,
+          });
+        }
+        if (active) {
+          setReviews(revData?.reviews || []);
+          setReviewsAvg(revData?.averageRating ?? null);
+          setLoading(false);
+        }
+      })
+      .catch(() => {
+        if (active) {
+          setItem(null);
+          setReviews([]);
+          setLoading(false);
+        }
+      });
+    return () => {
+      active = false;
+    };
   }, [id]);
 
   if (loading) return <LoadingSpinner message="Loading food details..." />;
@@ -53,9 +75,6 @@ export default function FoodDetail() {
     for (let i = 0; i < qty; i++) addToFoodCart(item);
     setToast({ message: `${qty}x ${item.name} added to cart!`, type: 'success' });
   };
-
-  const groupTotal = item.price * groupSize;
-  const eachPays = Math.ceil(groupTotal / groupSize);
 
   return (
     <>
@@ -90,9 +109,9 @@ export default function FoodDetail() {
               <p className="food-detail-restaurant">by {item.restaurant}</p>
 
               <div className="food-detail-rating">
-                <span className="stars">{'★'.repeat(Math.floor(item.rating))}{'☆'.repeat(5 - Math.floor(item.rating))}</span>
-                <span>{item.rating}</span>
-                <span className="text-muted">({item.isPopular ? '500+' : '100+'} reviews)</span>
+                <span className="stars">{'★'.repeat(Math.floor(reviewsAvg || item.rating))}{'☆'.repeat(5 - Math.floor(reviewsAvg || item.rating))}</span>
+                <span>{reviewsAvg || item.rating}</span>
+                <span className="text-muted">({reviews.length} verified student review{reviews.length === 1 ? '' : 's'})</span>
               </div>
 
               <p className="food-detail-desc">{item.description}</p>
@@ -161,6 +180,38 @@ export default function FoodDetail() {
               </Link>
             </div>
           </div>
+
+          {reviews.length > 0 && (
+            <section className="card" style={{ marginTop: '28px', padding: '20px' }}>
+              <h3 style={{ marginBottom: '14px' }}>⭐ Student Reviews ({reviews.length})</h3>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                {reviews.map((rev) => (
+                  <div
+                    key={rev.orderNumber}
+                    style={{
+                      padding: '10px 14px',
+                      borderRadius: '10px',
+                      background: 'var(--bg-secondary)',
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      gap: '12px',
+                      flexWrap: 'wrap',
+                    }}
+                  >
+                    <div>
+                      <strong>{rev.reviewerName}</strong>{' '}
+                      <span style={{ color: '#f59e0b' }}>{'★'.repeat(rev.rating)}</span>
+                      {rev.review && <p style={{ margin: '4px 0 0', color: 'var(--text-secondary)' }}>“{rev.review}”</p>}
+                    </div>
+                    <small style={{ color: 'var(--text-muted)' }}>
+                      {rev.ratedAt ? new Date(rev.ratedAt).toLocaleDateString('en-IN') : ''}
+                    </small>
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
         </div>
       </div>
 

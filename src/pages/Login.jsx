@@ -30,8 +30,14 @@ export default function Login() {
       return;
     }
     try {
-      await login(form.email, form.password);
-      navigate(from, { replace: true });
+      const loggedInUser = await login(form.email, form.password);
+      if (loggedInUser?.role === 'VENDOR') {
+        navigate('/vendor/dashboard', { replace: true });
+      } else if (loggedInUser?.role === 'ADMIN') {
+        navigate('/admin/dashboard', { replace: true });
+      } else {
+        navigate(from, { replace: true });
+      }
     } catch {
       // Error is already set in AuthContext
     }

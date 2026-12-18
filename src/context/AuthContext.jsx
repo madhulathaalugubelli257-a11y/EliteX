@@ -1,7 +1,14 @@
 // AuthContext.jsx
-// Provides authentication state throughout the app using Context API
+// Provides authentication state throughout the app backed by the EliteX Express/MongoDB API
 import { createContext, useContext, useState, useEffect } from 'react';
-import { mockUsers } from '../data/usersData';
+import {
+  loginApi,
+  adminLoginApi,
+  vendorLoginApi,
+  registerApi,
+  getCurrentUserApi,
+  updateProfileApi,
+} from '../services/api';
 
 const AuthContext = createContext(null);
 
@@ -11,7 +18,11 @@ export function AuthProvider({ children }) {
     const token = localStorage.getItem('elitex_token');
     const storedUser = localStorage.getItem('elitex_user');
     if (token && storedUser) {
-      return JSON.parse(storedUser);
+      try {
+        return JSON.parse(storedUser);
+      } catch {
+        return null;
+      }
     }
     return null;
   });
@@ -22,61 +33,104 @@ export function AuthProvider({ children }) {
   // Derived: check if authenticated
   const isAuthenticated = !!user;
 
-  // Mock login — checks against usersData
-  const login = (email, password) => {
+  // Refresh current user from backend when a stored JWT token exists
+  useEffect(() => {
+    const token = localStorage.getItem('elitex_token');
+    if (!token) return;
+
+    let active = true;
+    getCurrentUserApi()
+      .then((data) => {
+        if (active && data?.user) {
+          localStorage.setItem('elitex_user', JSON.stringify(data.user));
+          setUser(data.user);
+        }
+      })
+      .catch((err) => {
+        if (active && (err.status === 401 || err.status === 403)) {
+          localStorage.removeItem('elitex_token');
+          localStorage.removeItem('elitex_user');
+          setUser(null);
+        }
+      });
+
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Backend login
+  const login = async (email, password) => {
     setLoading(true);
     setAuthError('');
-    return new Promise((resolve, reject) => {
-      setTimeout(() => {
-        const found = mockUsers.find(
-          (u) => u.email === email && u.password === password
-        );
-        if (found) {
-          const { password: _, ...safeUser } = found; // strip password
-          const token = `mock_jwt_${Date.now()}_${safeUser.id}`;
-          localStorage.setItem('elitex_token', token);
-          localStorage.setItem('elitex_user', JSON.stringify(safeUser));
-          setUser(safeUser);
-          setLoading(false);
-          resolve(safeUser);
-        } else {
-          setAuthError('Invalid email or password.');
-          setLoading(false);
-          reject(new Error('Invalid credentials'));
-        }
-      }, 800); // simulate network delay
-    });
+    try {
+      const data = await loginApi(email, password);
+      localStorage.setItem('elitex_token', data.token);
+      localStorage.setItem('elitex_user', JSON.stringify(data.user));
+      setUser(data.user);
+      setLoading(false);
+      return data.user;
+    } catch (error) {
+      setAuthError(error.message || 'Invalid email or password.');
+      setLoading(false);
+      throw error;
+    }
   };
 
-  // Mock register — adds user to session (not persisted between reloads)
-  const register = (name, email, password, college) => {
+  // Dedicated Admin Portal login (verifies ADMIN role on backend)
+  const adminLogin = async (email, password, rememberMe = false) => {
     setLoading(true);
     setAuthError('');
-    return new Promise((resolve, reject) => {
-      setTimeout(() => {
-        const exists = mockUsers.find((u) => u.email === email);
-        if (exists) {
-          setAuthError('Email already registered. Please login.');
-          setLoading(false);
-          reject(new Error('Email exists'));
-          return;
-        }
-        const newUser = {
-          id: Date.now(),
-          name,
-          email,
-          college,
-          avatar: '👤',
-          joinedDate: new Date().toISOString(),
-        };
-        const token = `mock_jwt_${Date.now()}_${newUser.id}`;
-        localStorage.setItem('elitex_token', token);
-        localStorage.setItem('elitex_user', JSON.stringify(newUser));
-        setUser(newUser);
-        setLoading(false);
-        resolve(newUser);
-      }, 800);
-    });
+    try {
+      const data = await adminLoginApi(email, password, rememberMe);
+      localStorage.setItem('elitex_token', data.token);
+      localStorage.setItem('elitex_user', JSON.stringify(data.user));
+      setUser(data.user);
+      setLoading(false);
+      return data.user;
+    } catch (error) {
+      setAuthError(error.message || 'Admin authentication failed.');
+      setLoading(false);
+      throw error;
+    }
+  };
+
+  // Dedicated Vendor Portal login (verifies VENDOR role on backend)
+  const vendorLogin = async (email, password) => {
+    setLoading(true);
+    setAuthError('');
+    try {
+      const data = await vendorLoginApi(email, password);
+      localStorage.setItem('elitex_token', data.token);
+      localStorage.setItem('elitex_user', JSON.stringify(data.user));
+      setUser(data.user);
+      setLoading(false);
+      return data.user;
+    } catch (error) {
+      setAuthError(error.message || 'Vendor authentication failed.');
+      setLoading(false);
+      throw error;
+    }
+  };
+
+  // Backend registration (assigns STUDENT role on backend)
+  const register = async (name, email, password, college) => {
+    setLoading(true);
+    setAuthError('');
+    try {
+      const data = await registerApi({ name, email, password, college });
+      if (data.token) {
+        localStorage.setItem('elitex_token', data.token);
+      }
+      localStorage.setItem('elitex_user', JSON.stringify(data.user));
+      setUser(data.user);
+      setLoading(false);
+      return data.user;
+    } catch (error) {
+      setAuthError(error.message || 'Registration failed.');
+      setLoading(false);
+      throw error;
+    }
   };
 
   // Logout — clears localStorage
@@ -86,16 +140,41 @@ export function AuthProvider({ children }) {
     setUser(null);
   };
 
-  // Update profile
-  const updateProfile = (updates) => {
-    const updated = { ...user, ...updates };
-    localStorage.setItem('elitex_user', JSON.stringify(updated));
-    setUser(updated);
+  // Update profile in MongoDB
+  const updateProfile = async (updates) => {
+    try {
+      const data = await updateProfileApi(updates);
+      localStorage.setItem('elitex_user', JSON.stringify(data.user));
+      setUser(data.user);
+      return data.user;
+    } catch (error) {
+      setAuthError(error.message || 'Failed to update profile.');
+      throw error;
+    }
+  };
+
+  // Update local user state (used by AdminProfile after /api/admin/profile updates)
+  const syncUser = (updatedUser) => {
+    localStorage.setItem('elitex_user', JSON.stringify(updatedUser));
+    setUser(updatedUser);
   };
 
   return (
     <AuthContext.Provider
-      value={{ user, isAuthenticated, loading, authError, login, register, logout, updateProfile, setAuthError }}
+      value={{
+        user,
+        isAuthenticated,
+        loading,
+        authError,
+        login,
+        adminLogin,
+        vendorLogin,
+        register,
+        logout,
+        updateProfile,
+        syncUser,
+        setAuthError,
+      }}
     >
       {children}
     </AuthContext.Provider>

@@ -1,66 +1,146 @@
-// CampusEats.jsx — Food ordering page with search, filter, sort
+// CampusEats.jsx — Food ordering page with backend search, filter, sort, and View All listing
 import { useState, useEffect } from 'react';
 import FoodCard from '../components/FoodCard';
 import SkeletonCard from '../components/SkeletonCard';
-import { foodItems, foodCategories } from '../data/foodData';
+import { foodCategories } from '../data/foodData';
+import { getFoodsApi } from '../services/api';
 import { useLanguage } from '../context/LanguageContext';
 import '../styles/CampusEats.css';
 
+const normalizeFood = (item) => ({
+  ...item,
+  id: item.legacyId ?? item._id,
+});
+
 export default function CampusEats() {
-  const [items, setItems] = useState([]);
+  const [curatedItems, setCuratedItems] = useState([]);
+  const [filteredItems, setFilteredItems] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [searching, setSearching] = useState(false);
+  const [error, setError] = useState('');
   const [search, setSearch] = useState('');
   const [activeCategory, setActiveCategory] = useState('All');
   const [sortBy, setSortBy] = useState('default');
   const [showVegOnly, setShowVegOnly] = useState(false);
+  const [showAllMenu, setShowAllMenu] = useState(false);
   const { t } = useLanguage();
 
-  // Simulate async data loading with useEffect
+  const isBrowsingMode =
+    !showAllMenu &&
+    search.trim() === '' &&
+    activeCategory === 'All' &&
+    !showVegOnly &&
+    sortBy === 'default';
+
+  // Load initial catalog for curated browsing sections
   useEffect(() => {
+    let active = true;
     setLoading(true);
-    const timer = setTimeout(() => {
-      setItems(foodItems);
-      setLoading(false);
-    }, 1000);
-    return () => clearTimeout(timer);
+    setError('');
+
+    getFoodsApi({ limit: 300 })
+      .then((data) => {
+        if (active) {
+          const normalized = (data.items || []).map(normalizeFood);
+          setCuratedItems(normalized);
+          setFilteredItems(normalized);
+          setLoading(false);
+        }
+      })
+      .catch((err) => {
+        if (active) {
+          setError(err.message || 'Failed to load food items.');
+          setLoading(false);
+        }
+      });
+
+    return () => {
+      active = false;
+    };
   }, []);
 
-  // Filter + sort derived list
-  const filtered = items
-    .filter((item) => {
-      const matchSearch = item.name.toLowerCase().includes(search.toLowerCase()) ||
-                          item.restaurant.toLowerCase().includes(search.toLowerCase()) ||
-                          item.category.toLowerCase().includes(search.toLowerCase());
-      const matchCat = activeCategory === 'All' || item.category === activeCategory || (item.tags && item.tags.includes(activeCategory));
-      const matchVeg = showVegOnly ? item.type === 'veg' : true;
-      return matchSearch && matchCat && matchVeg;
-    })
-    .sort((a, b) => {
-      if (sortBy === 'price-asc')   return a.price - b.price;
-      if (sortBy === 'price-desc')  return b.price - a.price;
-      if (sortBy === 'rating')      return b.rating - a.rating;
-      if (sortBy === 'time')        return parseInt(a.deliveryTime) - parseInt(b.deliveryTime);
-      if (sortBy === 'popularity')  return (b.isPopular ? 1 : 0) - (a.isPopular ? 1 : 0);
-      return 0;
-    });
+  // Query backend API whenever search, category, veg-only, sort, or View All changes
+  useEffect(() => {
+    if (isBrowsingMode) {
+      setFilteredItems(curatedItems);
+      setSearching(false);
+      return;
+    }
 
-  const isBrowsingMode = search === '' && activeCategory === 'All' && !showVegOnly && sortBy === 'default';
+    let active = true;
+    const timer = setTimeout(() => {
+      setSearching(true);
+      setError('');
 
-  // Special section filters
-  const popularItems = items.filter(i => i.isPopular && i.isRecommended).slice(0, 6);
-  const bestBiryanis = items.filter(i => i.category === 'Rice & Biryani' && i.subCategory.includes('Biryani')).slice(0, 6);
-  const eveningSnacks = items.filter(i => i.category === 'Snacks' || i.category === 'Street Food').slice(0, 6);
-  const budgetMeals = items.filter(i => i.price < 100 && i.category !== 'Beverages').slice(0, 6);
-  const topRated = items.filter(i => i.rating >= 4.8).slice(0, 6);
+      getFoodsApi({
+        search: search.trim() || undefined,
+        category: activeCategory !== 'All' ? activeCategory : undefined,
+        type: showVegOnly ? 'veg' : undefined,
+        sortBy: sortBy !== 'default' ? sortBy : undefined,
+        limit: 300,
+      })
+        .then((data) => {
+          if (active) {
+            setFilteredItems((data.items || []).map(normalizeFood));
+            setSearching(false);
+          }
+        })
+        .catch((err) => {
+          if (active) {
+            setError(err.message || 'Failed to filter food items.');
+            setSearching(false);
+          }
+        });
+    }, search ? 200 : 0);
 
-  const renderSection = (title, data, emoji) => (
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [search, activeCategory, showVegOnly, sortBy, showAllMenu, isBrowsingMode, curatedItems]);
+
+  const handleResetFilters = () => {
+    setSearch('');
+    setActiveCategory('All');
+    setShowVegOnly(false);
+    setSortBy('default');
+    setShowAllMenu(false);
+  };
+
+  const handleViewAll = (preset = {}) => {
+    setShowAllMenu(true);
+    if (preset.category) setActiveCategory(preset.category);
+    if (preset.sortBy) setSortBy(preset.sortBy);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  // Curated section slices for default browsing mode
+  const popularItems = curatedItems.filter((i) => i.isPopular && i.isRecommended).slice(0, 6);
+  const bestBiryanis = curatedItems
+    .filter((i) => i.category === 'Rice & Biryani' && i.subCategory?.includes('Biryani'))
+    .slice(0, 6);
+  const eveningSnacks = curatedItems
+    .filter((i) => i.category === 'Snacks' || i.category === 'Street Food')
+    .slice(0, 6);
+  const budgetMeals = curatedItems
+    .filter((i) => i.price < 100 && i.category !== 'Beverages')
+    .slice(0, 6);
+  const topRated = curatedItems.filter((i) => i.rating >= 4.8).slice(0, 6);
+
+  const renderSection = (title, data, emoji, preset) => (
     <div className="eats-section">
       <div className="section-header">
         <h2>{emoji} {title}</h2>
-        <button className="btn-link">View All</button>
+        <button
+          type="button"
+          className="view-all-btn"
+          onClick={() => handleViewAll(preset)}
+        >
+          View All →
+        </button>
       </div>
       <div className="horizontal-scroll-container">
-        {data.map(item => (
+        {data.map((item) => (
           <div key={item.id} className="scroll-item">
             <FoodCard item={item} />
           </div>
@@ -143,35 +223,50 @@ export default function CampusEats() {
           </div>
         </div>
 
-        {loading ? (
+        {loading || searching ? (
           <div className="grid-3">
             {Array(6).fill(null).map((_, i) => <SkeletonCard key={i} />)}
           </div>
+        ) : error ? (
+          <div className="empty-state">
+            <span className="empty-icon">⚠️</span>
+            <h3>Could not load menu</h3>
+            <p>{error}</p>
+          </div>
         ) : isBrowsingMode ? (
           <div className="eats-sections-wrapper">
-            {renderSection("Popular Near Campus", popularItems, "🔥")}
-            {renderSection("Top Rated Picks", topRated, "🌟")}
-            {renderSection("Budget Meals Under ₹99", budgetMeals, "💰")}
-            {renderSection("Best Biryanis", bestBiryanis, "🍗")}
-            {renderSection("Evening Snacks", eveningSnacks, "☕")}
+            {renderSection('Popular Near Campus', popularItems, '🔥', { sortBy: 'popularity' })}
+            {renderSection('Top Rated Picks', topRated, '🌟', { sortBy: 'rating' })}
+            {renderSection('Budget Meals Under ₹99', budgetMeals, '💰', { sortBy: 'price-asc' })}
+            {renderSection('Best Biryanis', bestBiryanis, '🍗', { category: 'Rice & Biryani' })}
+            {renderSection('Evening Snacks', eveningSnacks, '☕', { category: 'Snacks' })}
           </div>
-        ) : filtered.length === 0 ? (
+        ) : filteredItems.length === 0 ? (
           <div className="empty-state">
             <span className="empty-icon">🍽️</span>
             <h3>No items found</h3>
             <p>Try changing your search or removing filters.</p>
-            <button className="btn btn-secondary" onClick={() => { setSearch(''); setActiveCategory('All'); setShowVegOnly(false); setSortBy('default'); }}>
+            <button className="btn btn-secondary" onClick={handleResetFilters}>
               Clear Filters
             </button>
           </div>
         ) : (
           <>
-            <p className="results-count">
-              Showing <strong>{filtered.length}</strong> item{filtered.length !== 1 ? 's' : ''}
-              {activeCategory !== 'All' && ` in "${activeCategory}"`}
-            </p>
+            <div className="results-bar">
+              <p className="results-count">
+                Showing <strong>{filteredItems.length}</strong> item{filteredItems.length !== 1 ? 's' : ''}
+                {activeCategory !== 'All' && ` in "${activeCategory}"`}
+              </p>
+              <button
+                type="button"
+                className="view-all-btn"
+                onClick={handleResetFilters}
+              >
+                ← Back to Highlights
+              </button>
+            </div>
             <div className="grid-3">
-              {filtered.map((item) => (
+              {filteredItems.map((item) => (
                 <FoodCard key={item.id} item={item} />
               ))}
             </div>

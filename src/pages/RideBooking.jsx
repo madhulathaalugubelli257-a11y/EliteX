@@ -1,9 +1,9 @@
-// RideBooking.jsx — Ride booking detail page with split fare calculator
+// RideBooking.jsx — Ride booking detail page with split fare calculator backed by backend API
 import { useState, useEffect } from 'react';
 import { useParams, Link, useNavigate } from 'react-router-dom';
-import { rides } from '../data/rideData';
+import { getRideByIdApi } from '../services/api';
 import { useAuth } from '../context/AuthContext';
-import { useCart } from '../context/CartContext'; // for per-user ride booking history
+import { useCart } from '../context/CartContext';
 import Toast from '../components/Toast';
 import LoadingSpinner from '../components/LoadingSpinner';
 import '../styles/RideBooking.css';
@@ -12,7 +12,7 @@ export default function RideBooking() {
   const { id } = useParams();
   const navigate = useNavigate();
   const { user } = useAuth();
-  const { addRideBooking } = useCart(); // persists booking to this user's localStorage
+  const { addRideBooking } = useCart();
 
   const [ride, setRide] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -22,12 +22,27 @@ export default function RideBooking() {
   const [form, setForm] = useState({ pickup: '', note: '' });
 
   useEffect(() => {
-    const timer = setTimeout(() => {
-      const found = rides.find((r) => r.id === id);
-      setRide(found || null);
-      setLoading(false);
-    }, 600);
-    return () => clearTimeout(timer);
+    let active = true;
+    setLoading(true);
+    getRideByIdApi(id)
+      .then((data) => {
+        if (active && data?.ride) {
+          setRide({
+            ...data.ride,
+            id: data.ride.legacyId ?? data.ride._id,
+          });
+        }
+        if (active) setLoading(false);
+      })
+      .catch(() => {
+        if (active) {
+          setRide(null);
+          setLoading(false);
+        }
+      });
+    return () => {
+      active = false;
+    };
   }, [id]);
 
   if (loading) return <LoadingSpinner message="Loading ride details..." />;
@@ -44,30 +59,35 @@ export default function RideBooking() {
 
   const splitFare = Math.ceil(ride.farePerSeat / splitPeople);
 
-  const handleBook = (e) => {
+  const handleBook = async (e) => {
     e.preventDefault();
     if (!form.pickup.trim()) {
       setToast({ message: 'Please enter your pickup point.', type: 'error' });
       return;
     }
-    // Save booking to per-user ride history in localStorage
-    const booking = {
-      id: `RIDE-${Date.now()}`,
-      rideId: ride.id,
-      driverName: ride.driverName,
-      from: ride.from,
-      to: ride.to,
-      date: ride.date,
-      time: ride.time,
-      fare: splitFare,
-      pickup: form.pickup,
-      note: form.note,
-      bookedAt: new Date().toLocaleString('en-IN'),
-      status: 'Confirmed',
-    };
-    addRideBooking(booking);
-    setBooked(true);
-    setToast({ message: `Ride booked! Driver ${ride.driverName} will be notified.`, type: 'success' });
+    try {
+      const booking = {
+        rideId: ride._id || ride.id,
+        pickupName: ride.from,
+        destName: ride.to,
+        vehicleName: ride.vehicle,
+        sharingLabel: splitPeople > 1 ? `Split (${splitPeople})` : 'Solo',
+        splitPeople,
+        fare: splitFare,
+        distance: ride.distance,
+        driverName: ride.driverName,
+        driverAvatar: ride.driverAvatar,
+        driverRating: ride.driverRating,
+        driverPlate: ride.vehicleNumber,
+        pickupPoint: form.pickup,
+        note: form.note,
+      };
+      await addRideBooking(booking);
+      setBooked(true);
+      setToast({ message: `Ride booked! Driver ${ride.driverName} will be notified.`, type: 'success' });
+    } catch (error) {
+      setToast({ message: error.message || 'Failed to book ride.', type: 'error' });
+    }
   };
 
   if (booked) {

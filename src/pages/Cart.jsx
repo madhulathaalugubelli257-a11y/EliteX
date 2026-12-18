@@ -67,10 +67,14 @@ export default function Cart() {
   const navigate = useNavigate();
   const { t } = useLanguage();
 
-  const handleCheckout = (type, items, total) => {
-    const order = placeOrder(type, items, total);
-    setToast({ message: `Order ${order.id} placed successfully! 🎉`, type: 'success' });
-    setTimeout(() => navigate('/orders'), 2500);
+  const handleCheckout = async (type, items, total) => {
+    try {
+      const order = await placeOrder(type, items, total);
+      setToast({ message: `Order ${order.id} placed successfully! 🎉`, type: 'success' });
+      setTimeout(() => navigate('/orders'), 2500);
+    } catch (error) {
+      setToast({ message: error.message || 'Failed to place order.', type: 'error' });
+    }
   };
 
   if (totalCartItems === 0) {

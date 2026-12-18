@@ -11,7 +11,7 @@ export default function SplashScreen({ onFinish }) {
 
   // Animate the progress bar from 0 → 100 over ~3s
   useEffect(() => {
-    const duration = 3000; // ms
+    const duration = 5000; // ms
     const interval = 30;   // tick every 30ms
     const step = (interval / duration) * 100;
 

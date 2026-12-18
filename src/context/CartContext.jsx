@@ -1,37 +1,28 @@
 // CartContext.jsx
-// User-isolated cart and order history using per-user localStorage keys.
-//
-// KEY DESIGN DECISIONS:
-// 1. CartProvider is INSIDE AuthProvider in App.jsx, so useAuth() works here.
-// 2. Storage keys include the user's email: "elitex_food_cart_user@x.com"
-//    → each user gets completely separate data in localStorage.
-// 3. useEffect on `userId` LOADS the correct user's data when they log in/switch.
-// 4. Write actions (add, remove, update, placeOrder) call saveToStorage() DIRECTLY
-//    instead of using a sync useEffect. This avoids the race condition where a
-//    useEffect-based sync could momentarily write the wrong user's data to the
-//    new user's key during a login switch.
-// 5. On logout (userId → null), in-memory state is cleared.
-//    Other users' localStorage data is NEVER touched.
+// User-isolated shopping carts in localStorage, with orders and ride bookings persisted in MongoDB.
 
-import { createContext, useContext, useState, useEffect } from 'react';
+import { createContext, useContext, useState, useEffect, useCallback } from 'react';
 import { useAuth } from './AuthContext';
+import {
+  getOrdersApi,
+  createOrderApi,
+  rateOrderApi,
+  cancelOrderApi,
+  getMyRideBookingsApi,
+  createRideBookingApi,
+  cancelRideBookingApi,
+  getMySosApi,
+  createSosApi,
+  cancelSosApi,
+} from '../services/api';
 
 const CartContext = createContext(null);
 
-// ---- Helpers ----
-
-/**
- * Build a per-user localStorage key.
- * @param {string|null} userId  - user's email (used as unique ID)
- * @param {string}      dataKey - e.g. 'food_cart', 'grocery_cart', 'orders', 'ride_bookings'
- * @returns {string|null}
- */
 function buildKey(userId, dataKey) {
   if (!userId) return null;
   return `elitex_${dataKey}_${userId}`;
 }
 
-/** Safely read JSON from localStorage. Returns fallback ([]) on missing/corrupt data. */
 function loadFromStorage(key) {
   if (!key) return [];
   try {
@@ -42,60 +33,198 @@ function loadFromStorage(key) {
   }
 }
 
-/** Persist data to localStorage under a user-specific key. No-op when key is null. */
 function saveToStorage(key, data) {
   if (!key) return;
   localStorage.setItem(key, JSON.stringify(data));
 }
 
-// ---- Provider ----
+function normalizeOrder(order) {
+  return {
+    ...order,
+    id: order.orderNumber || order._id || order.id,
+    items: (order.items || []).map((item) => ({
+      ...item,
+      id: item.itemId || item.id,
+    })),
+  };
+}
+
+function normalizeRideBooking(booking) {
+  return {
+    ...booking,
+    id: booking.bookingNumber || booking._id || booking.id,
+  };
+}
+
+function normalizeSos(sos) {
+  return {
+    ...sos,
+    id: sos.requestNumber || sos._id || sos.id,
+  };
+}
 
 export function CartProvider({ children }) {
-  // Get the currently logged-in user from AuthContext.
-  // CartProvider is inside AuthProvider, so this is always available.
   const { user } = useAuth();
-
-  // Use email as the unique user identifier for storage keys.
-  // Falls back to user.id if email is absent (e.g. OAuth users).
   const userId = user?.email || user?.id?.toString() || null;
 
-  // ---- State (starts empty; loaded per-user in useEffect below) ----
   const [foodCart, setFoodCart] = useState([]);
   const [groceryCart, setGroceryCart] = useState([]);
   const [orders, setOrders] = useState([]);
-  const [rideBookings, setRideBookings] = useState([]); // per-user ride history
-  const [sosBookings, setSosBookings] = useState([]); // per-user SOS history
+  const [ordersLoading, setOrdersLoading] = useState(false);
+  const [ordersError, setOrdersError] = useState('');
+  const [rideBookings, setRideBookings] = useState([]);
+  const [sosBookings, setSosBookings] = useState([]);
+  const [sosLoading, setSosLoading] = useState(false);
+  const [sosError, setSosError] = useState('');
 
-  // ---- Load the correct user's data whenever userId changes ----
-  // This covers: initial page load, login, logout, and account switching.
+  const fetchOrders = useCallback(async () => {
+    if (!userId) {
+      setOrders([]);
+      setOrdersLoading(false);
+      setOrdersError('');
+      return;
+    }
+
+    const token = localStorage.getItem('elitex_token');
+    if (!token) {
+      setOrders([]);
+      setOrdersLoading(false);
+      setOrdersError('Authentication required. Please log in again to view your orders.');
+      return;
+    }
+
+    setOrdersLoading(true);
+    setOrdersError('');
+    try {
+      const data = await getOrdersApi();
+      setOrders(Array.isArray(data?.orders) ? data.orders.map(normalizeOrder) : []);
+    } catch (err) {
+      // Never fall back to stale localStorage orders when MongoDB API fails
+      setOrders([]);
+      setOrdersError(err?.message || 'Unable to load your orders. Please try again.');
+    } finally {
+      setOrdersLoading(false);
+    }
+  }, [userId]);
+
+  const fetchSosBookings = useCallback(async () => {
+    if (!userId || !localStorage.getItem('elitex_token')) {
+      setSosBookings([]);
+      setSosLoading(false);
+      setSosError('');
+      return;
+    }
+    setSosLoading(true);
+    setSosError('');
+    try {
+      const data = await getMySosApi();
+      setSosBookings(Array.isArray(data?.requests) ? data.requests.map(normalizeSos) : []);
+    } catch (err) {
+      setSosBookings([]);
+      setSosError(err?.message || 'Unable to load SOS requests.');
+    } finally {
+      setSosLoading(false);
+    }
+  }, [userId]);
+
+  // Load user-specific carts from localStorage and orders/rides/SOS from MongoDB API
   useEffect(() => {
     if (userId) {
-      // User logged in — load THEIR data from localStorage
       setFoodCart(loadFromStorage(buildKey(userId, 'food_cart')));
       setGroceryCart(loadFromStorage(buildKey(userId, 'grocery_cart')));
-      setOrders(loadFromStorage(buildKey(userId, 'orders')));
-      setRideBookings(loadFromStorage(buildKey(userId, 'ride_bookings')));
-      setSosBookings(loadFromStorage(buildKey(userId, 'sos_bookings')));
+
+      let active = true;
+      const token = localStorage.getItem('elitex_token');
+
+      if (!token) {
+        setOrders([]);
+        setOrdersLoading(false);
+        setOrdersError('Authentication required. Please log in again to view your orders.');
+      } else if (user?.role && user.role !== 'STUDENT') {
+        setOrders([]);
+        setOrdersLoading(false);
+        setOrdersError('');
+      } else {
+        setOrders([]);
+        setOrdersLoading(true);
+        setOrdersError('');
+
+        getOrdersApi()
+          .then((data) => {
+            if (active) {
+              setOrders(Array.isArray(data?.orders) ? data.orders.map(normalizeOrder) : []);
+              setOrdersError('');
+              setOrdersLoading(false);
+            }
+          })
+          .catch((err) => {
+            if (active) {
+              // MongoDB is the sole source of truth for orders; surface API error instead of stale localStorage
+              setOrders([]);
+              setOrdersError(err?.message || 'Unable to load your orders. Please try again.');
+              setOrdersLoading(false);
+            }
+          });
+      }
+
+      if (token && (!user?.role || user.role === 'STUDENT')) {
+        getMyRideBookingsApi()
+          .then((data) => {
+            if (active && Array.isArray(data?.bookings)) {
+              setRideBookings(data.bookings.map(normalizeRideBooking));
+            }
+          })
+          .catch(() => {
+            if (active) setRideBookings([]);
+          });
+
+        setSosLoading(true);
+        getMySosApi()
+          .then((data) => {
+            if (active) {
+              setSosBookings(Array.isArray(data?.requests) ? data.requests.map(normalizeSos) : []);
+              setSosError('');
+              setSosLoading(false);
+            }
+          })
+          .catch((err) => {
+            if (active) {
+              setSosBookings([]);
+              setSosError(err?.message || 'Unable to load SOS requests.');
+              setSosLoading(false);
+            }
+          });
+      } else {
+        setRideBookings([]);
+        setSosBookings([]);
+        setSosLoading(false);
+        setSosError('');
+      }
+
+      return () => {
+        active = false;
+      };
     } else {
-      // User logged out — wipe in-memory state ONLY.
-      // Other users' localStorage entries are untouched.
       setFoodCart([]);
       setGroceryCart([]);
       setOrders([]);
+      setOrdersLoading(false);
+      setOrdersError('');
       setRideBookings([]);
       setSosBookings([]);
+      setSosLoading(false);
+      setSosError('');
     }
-  }, [userId]); // Re-runs every time the logged-in user changes
+  }, [userId, user?.role]);
 
   // ---- Food Cart Actions ----
-
   const addToFoodCart = (item) => {
     setFoodCart((prev) => {
       const existing = prev.find((i) => i.id === item.id);
       const updated = existing
         ? prev.map((i) => (i.id === item.id ? { ...i, qty: i.qty + 1 } : i))
         : [...prev, { ...item, qty: 1 }];
-      saveToStorage(buildKey(userId, 'food_cart'), updated); // save immediately
+      saveToStorage(buildKey(userId, 'food_cart'), updated);
       return updated;
     });
   };
@@ -126,7 +255,6 @@ export function CartProvider({ children }) {
   };
 
   // ---- Grocery Cart Actions ----
-
   const addToGroceryCart = (item) => {
     setGroceryCart((prev) => {
       const existing = prev.find((i) => i.id === item.id);
@@ -163,57 +291,83 @@ export function CartProvider({ children }) {
     saveToStorage(buildKey(userId, 'grocery_cart'), []);
   };
 
-  // ---- Ride Bookings ----
-
-  const addRideBooking = (booking) => {
-    setRideBookings((prev) => {
-      const updated = [booking, ...prev];
-      saveToStorage(buildKey(userId, 'ride_bookings'), updated);
-      return updated;
-    });
+  // ---- Ride Bookings (persisted to MongoDB) ----
+  const addRideBooking = async (booking) => {
+    const data = await createRideBookingApi(booking);
+    const saved = normalizeRideBooking(data.booking);
+    setRideBookings((prev) => [saved, ...prev]);
+    return saved;
   };
 
-  // ---- SOS Bookings ----
-
-  const addSosBooking = (booking) => {
-    setSosBookings((prev) => {
-      const updated = [booking, ...prev];
-      saveToStorage(buildKey(userId, 'sos_bookings'), updated);
-      return updated;
-    });
+  const cancelRideBooking = async (bookingId) => {
+    const data = await cancelRideBookingApi(bookingId);
+    const updated = normalizeRideBooking(data.booking);
+    setRideBookings((prev) =>
+      prev.map((b) => (b._id === updated._id || b.id === updated.id ? updated : b))
+    );
+    return updated;
   };
 
-  // ---- Orders ----
+  // ---- SOS Requests (persisted to MongoDB) ----
+  const addSosBooking = async (payload) => {
+    const data = await createSosApi(payload);
+    const saved = normalizeSos(data.sos);
+    setSosBookings((prev) => [saved, ...prev]);
+    setSosError('');
+    return saved;
+  };
 
-  const placeOrder = (type, cartItems, total) => {
-    const order = {
-      id: `ORD-${Date.now()}`,
-      type,           // 'food' | 'grocery'
-      items: cartItems,
-      total,
-      status: 'Confirmed',
-      date: new Date().toLocaleString('en-IN'),
-    };
-    setOrders((prev) => {
-      const updated = [order, ...prev];
-      saveToStorage(buildKey(userId, 'orders'), updated); // save under this user's key
-      return updated;
-    });
-    if (type === 'food')    clearFoodCart();
+  const cancelSosBooking = async (sosId) => {
+    const data = await cancelSosApi(sosId);
+    const updated = normalizeSos(data.sos);
+    setSosBookings((prev) =>
+      prev.map((s) => (s._id === updated._id || s.id === updated.id ? updated : s))
+    );
+    return updated;
+  };
+
+  // ---- Orders (persisted to MongoDB) ----
+  const placeOrder = async (type, cartItems) => {
+    const data = await createOrderApi(type, cartItems);
+    const savedOrder = normalizeOrder(data.order);
+    setOrders((prev) => [savedOrder, ...prev]);
+    setOrdersError('');
+    if (type === 'food') clearFoodCart();
     if (type === 'grocery') clearGroceryCart();
-    return order;
+    return savedOrder;
   };
 
-  // ---- Derived Values ----
-  const foodCartTotal    = foodCart.reduce((sum, i) => sum + i.price * i.qty, 0);
+  const cancelOrder = async (orderId) => {
+    const data = await cancelOrderApi(orderId);
+    const updatedOrder = normalizeOrder(data.order);
+    setOrders((prev) =>
+      prev.map((o) =>
+        o._id === updatedOrder._id || o.id === updatedOrder.id ? updatedOrder : o
+      )
+    );
+    return updatedOrder;
+  };
+
+  const rateOrder = async (orderId, rating, review) => {
+    const data = await rateOrderApi(orderId, rating, review);
+    const updatedOrder = normalizeOrder(data.order);
+    setOrders((prev) =>
+      prev.map((o) =>
+        o._id === updatedOrder._id || o.id === updatedOrder.id ? updatedOrder : o
+      )
+    );
+    return updatedOrder;
+  };
+
+  const foodCartTotal = foodCart.reduce((sum, i) => sum + i.price * i.qty, 0);
   const groceryCartTotal = groceryCart.reduce((sum, i) => sum + i.price * i.qty, 0);
-  const totalCartItems   = foodCart.reduce((s, i) => s + i.qty, 0) +
-                           groceryCart.reduce((s, i) => s + i.qty, 0);
+  const totalCartItems =
+    foodCart.reduce((s, i) => s + i.qty, 0) +
+    groceryCart.reduce((s, i) => s + i.qty, 0);
 
   return (
     <CartContext.Provider
       value={{
-        // Food cart
         foodCart,
         addToFoodCart,
         removeFromFoodCart,
@@ -221,7 +375,6 @@ export function CartProvider({ children }) {
         clearFoodCart,
         foodCartTotal,
 
-        // Grocery cart
         groceryCart,
         addToGroceryCart,
         removeFromGroceryCart,
@@ -229,18 +382,25 @@ export function CartProvider({ children }) {
         clearGroceryCart,
         groceryCartTotal,
 
-        // Ride bookings
         rideBookings,
         addRideBooking,
+        cancelRideBooking,
 
-        // SOS bookings
         sosBookings,
+        sosLoading,
+        sosError,
+        fetchSosBookings,
         addSosBooking,
+        cancelSosBooking,
 
-        // Orders & totals
         totalCartItems,
         orders,
+        ordersLoading,
+        ordersError,
+        fetchOrders,
         placeOrder,
+        cancelOrder,
+        rateOrder,
       }}
     >
       {children}
@@ -248,7 +408,6 @@ export function CartProvider({ children }) {
   );
 }
 
-// Custom hook
 export function useCart() {
   const context = useContext(CartContext);
   if (!context) throw new Error('useCart must be used inside CartProvider');

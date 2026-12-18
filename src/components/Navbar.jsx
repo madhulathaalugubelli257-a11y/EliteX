@@ -125,6 +125,12 @@ export default function Navbar() {
                 {dropdownOpen && (
                   <div className="user-dropdown" role="menu">
                     <Link to="/dashboard" onClick={() => setDropdownOpen(false)}>📊 {t('common.dashboard')}</Link>
+                    {user?.role === 'VENDOR' && (
+                      <Link to="/vendor/dashboard" onClick={() => setDropdownOpen(false)}>🏪 Vendor Portal</Link>
+                    )}
+                    {user?.role === 'ADMIN' && (
+                      <Link to="/admin/dashboard" onClick={() => setDropdownOpen(false)}>🛡️ Admin Portal</Link>
+                    )}
                     <Link to="/orders" onClick={() => setDropdownOpen(false)}>📦 {t('common.orders')}</Link>
                     <Link to="/profile" onClick={() => setDropdownOpen(false)}>👤 {t('common.profile')}</Link>
                     <div className="divider-line" />

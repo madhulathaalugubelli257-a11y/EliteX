@@ -21,7 +21,7 @@ const tips = [
 
 export default function Dashboard() {
   const { user } = useAuth();
-  const { orders, foodCart, groceryCart, totalCartItems } = useCart();
+  const { orders, ordersLoading, ordersError, fetchOrders, foodCart, groceryCart, totalCartItems } = useCart();
 
   const recentOrders = orders.slice(0, 3);
   const greeting = new Date().getHours() < 12 ? '☀️ Good morning' :
@@ -43,7 +43,7 @@ export default function Dashboard() {
 
           <div className="dashboard-stats-row">
             <div className="dash-stat">
-              <span className="dash-stat-num">{orders.length}</span>
+              <span className="dash-stat-num">{ordersLoading ? '…' : ordersError ? '—' : orders.length}</span>
               <span className="dash-stat-label">Total Orders</span>
             </div>
             <div className="dash-stat">
@@ -89,7 +89,19 @@ export default function Dashboard() {
               <h2 className="dash-section-title">Recent Orders</h2>
               <Link to="/orders" className="dash-see-all">See all →</Link>
             </div>
-            {recentOrders.length === 0 ? (
+            {ordersLoading ? (
+              <div className="dash-empty">
+                <p>Loading recent orders...</p>
+              </div>
+            ) : ordersError ? (
+              <div className="dash-empty" role="alert">
+                <span>⚠️</span>
+                <p>{ordersError}</p>
+                <button type="button" className="btn btn-primary btn-sm" onClick={fetchOrders}>
+                  ↻ Retry
+                </button>
+              </div>
+            ) : recentOrders.length === 0 ? (
               <div className="dash-empty">
                 <span>📭</span>
                 <p>No orders yet. Start by ordering food!</p>

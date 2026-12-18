@@ -1,6 +1,8 @@
 // Profile.jsx — User profile edit page with localStorage persistence
 import { useState } from 'react';
 import { useAuth } from '../context/AuthContext';
+import { useCart } from '../context/CartContext';
+import { changePasswordApi } from '../services/api';
 import Toast from '../components/Toast';
 import { useLanguage } from '../context/LanguageContext';
 import '../styles/Profile.css';
@@ -9,9 +11,12 @@ const branches = ['Computer Science', 'Electronics', 'Mechanical', 'Civil', 'Inf
 const years = ['1st Year', '2nd Year', '3rd Year', '4th Year'];
 
 export default function Profile() {
-  const { user, updateProfile, logout } = useAuth();
+  const { user, updateProfile } = useAuth();
+  const { sosBookings, cancelSosBooking, rideBookings, cancelRideBooking } = useCart();
   const [toast, setToast] = useState(null);
   const [editing, setEditing] = useState(false);
+  const [passwordForm, setPasswordForm] = useState({ currentPassword: '', newPassword: '' });
+  const [changingPw, setChangingPw] = useState(false);
   const { t } = useLanguage();
 
   const [form, setForm] = useState({
@@ -30,15 +35,37 @@ export default function Profile() {
     setForm((prev) => ({ ...prev, [e.target.name]: e.target.value }));
   };
 
-  const handleSave = (e) => {
+  const handleSave = async (e) => {
     e.preventDefault();
     if (!form.name.trim()) {
       setToast({ message: 'Name cannot be empty.', type: 'error' });
       return;
     }
-    updateProfile(form);
-    setEditing(false);
-    setToast({ message: 'Profile updated successfully! ✅', type: 'success' });
+    try {
+      await updateProfile(form);
+      setEditing(false);
+      setToast({ message: 'Profile updated successfully! ✅', type: 'success' });
+    } catch (error) {
+      setToast({ message: error.message || 'Failed to update profile.', type: 'error' });
+    }
+  };
+
+  const handlePasswordChange = async (e) => {
+    e.preventDefault();
+    if (!passwordForm.currentPassword || passwordForm.newPassword.length < 6) {
+      setToast({ message: 'Enter current password and a new password (min 6 chars).', type: 'error' });
+      return;
+    }
+    setChangingPw(true);
+    try {
+      await changePasswordApi(passwordForm.currentPassword, passwordForm.newPassword);
+      setPasswordForm({ currentPassword: '', newPassword: '' });
+      setToast({ message: 'Password updated successfully! ✅', type: 'success' });
+    } catch (error) {
+      setToast({ message: error.message || 'Failed to change password.', type: 'error' });
+    } finally {
+      setChangingPw(false);
+    }
   };
 
   return (
@@ -148,6 +175,86 @@ export default function Profile() {
                     </div>
                   </div>
                 ))}
+
+                <form onSubmit={handlePasswordChange} style={{ marginTop: '24px', paddingTop: '20px', borderTop: '1px solid var(--card-border)' }}>
+                  <h4 style={{ marginBottom: '12px' }}>🔐 Change Password</h4>
+                  <div className="profile-form-grid">
+                    <div className="input-group">
+                      <label htmlFor="pf-curr-pw">Current Password</label>
+                      <input
+                        id="pf-curr-pw"
+                        type="password"
+                        className="input-field"
+                        value={passwordForm.currentPassword}
+                        onChange={(e) => setPasswordForm((p) => ({ ...p, currentPassword: e.target.value }))}
+                        required
+                      />
+                    </div>
+                    <div className="input-group">
+                      <label htmlFor="pf-new-pw">New Password</label>
+                      <input
+                        id="pf-new-pw"
+                        type="password"
+                        className="input-field"
+                        minLength={6}
+                        value={passwordForm.newPassword}
+                        onChange={(e) => setPasswordForm((p) => ({ ...p, newPassword: e.target.value }))}
+                        required
+                      />
+                    </div>
+                  </div>
+                  <button type="submit" className="btn btn-secondary btn-sm" disabled={changingPw}>
+                    {changingPw ? 'Updating...' : 'Update Password'}
+                  </button>
+                </form>
+
+                {rideBookings.length > 0 && (
+                  <div style={{ marginTop: '24px', paddingTop: '20px', borderTop: '1px solid var(--card-border)' }}>
+                    <h4 style={{ marginBottom: '10px' }}>🛵 My Ride Bookings ({rideBookings.length})</h4>
+                    {rideBookings.slice(0, 5).map((b) => (
+                      <div key={b.id} className="profile-detail-row" style={{ justifyContent: 'space-between' }}>
+                        <div>
+                          <strong>{b.id}</strong> · {b.pickupName} → {b.destName} (₹{b.fare})
+                          <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>{b.bookedAt} · Status: {b.status}</div>
+                        </div>
+                        {(b.status === 'Confirmed' || b.status === 'Ongoing') && (
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-secondary"
+                            onClick={() => cancelRideBooking(b._id || b.id).catch((e) => setToast({ message: e.message, type: 'error' }))}
+                          >
+                            Cancel
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {sosBookings.length > 0 && (
+                  <div style={{ marginTop: '24px', paddingTop: '20px', borderTop: '1px solid var(--card-border)' }}>
+                    <h4 style={{ marginBottom: '10px' }}>🚨 My SOS History ({sosBookings.length})</h4>
+                    {sosBookings.slice(0, 5).map((s) => (
+                      <div key={s.id} className="profile-detail-row" style={{ justifyContent: 'space-between' }}>
+                        <div>
+                          <strong>{s.id}</strong> · {s.emergencyType} ({s.hospitalName})
+                          <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>
+                            📍 {s.location} · {s.date} · Status: {s.status}
+                          </div>
+                        </div>
+                        {s.status === 'Active' && (
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-secondary"
+                            onClick={() => cancelSosBooking(s._id || s.id).catch((e) => setToast({ message: e.message, type: 'error' }))}
+                          >
+                            Cancel
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             )}
           </div>
