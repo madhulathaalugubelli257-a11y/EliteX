@@ -172,17 +172,44 @@ const createOrder = async (req, res) => {
       });
     }
 
-    // Deduct stock for validated grocery items in MongoDB
+    // Deduct stock atomically for validated grocery items in MongoDB (roll back if any step fails)
+    const deductedGroceries = [];
+    const rollbackDeductedGroceries = async () => {
+      for (const entry of deductedGroceries) {
+        await GroceryItem.findByIdAndUpdate(entry.productId, {
+          $inc: { stock: entry.qty, pooledOrders: -entry.qty },
+          $set: { inStock: true },
+        }).catch(() => {});
+      }
+    };
+
     if (type === 'grocery') {
       for (const { product, qty } of groceryUsage.values()) {
-        if (typeof product.stock === 'number') {
-          product.stock = Math.max(0, product.stock - qty);
-          if (product.stock === 0) {
-            product.inStock = false;
-          }
+        const updatedProduct = await GroceryItem.findOneAndUpdate(
+          {
+            _id: product._id,
+            inStock: true,
+            stock: { $gte: qty },
+          },
+          {
+            $inc: { stock: -qty, pooledOrders: qty },
+          },
+          { new: true }
+        );
+
+        if (!updatedProduct) {
+          await rollbackDeductedGroceries();
+          return res.status(400).json({
+            success: false,
+            message: `Insufficient stock for ${product.name}. Please adjust quantity and try again.`,
+          });
         }
-        product.pooledOrders = (product.pooledOrders || 0) + qty;
-        await product.save();
+
+        deductedGroceries.push({ productId: product._id, qty });
+
+        if (updatedProduct.stock <= 0) {
+          await GroceryItem.findByIdAndUpdate(product._id, { inStock: false });
+        }
       }
     }
 
@@ -190,20 +217,27 @@ const createOrder = async (req, res) => {
     const deliveryFee = type === 'food' ? 15 : 0;
     const total = subtotal + deliveryFee;
 
-    const order = await createOrderWithUniqueNumber({
-      user: req.user.id,
-      customerId: req.user.id,
-      customerName: req.user.name,
-      customerEmail: req.user.email,
-      customerPhone: req.user.phone || '',
-      customerCollege: req.user.college || '',
-      type,
-      items: formattedItems,
-      deliveryFee,
-      total,
-      status: 'Confirmed',
-      date: new Date().toLocaleString('en-IN'),
-    });
+    let order;
+    try {
+      order = await createOrderWithUniqueNumber({
+        user: req.user.id,
+        customerId: req.user.id,
+        customerName: req.user.name,
+        customerEmail: req.user.email,
+        customerPhone: req.user.phone || '',
+        customerCollege: req.user.college || '',
+        type,
+        items: formattedItems,
+        subtotal,
+        deliveryFee,
+        total,
+        status: 'Confirmed',
+        date: new Date().toLocaleString('en-IN'),
+      });
+    } catch (createErr) {
+      await rollbackDeductedGroceries();
+      throw createErr;
+    }
 
     return res.status(201).json({
       success: true,
@@ -446,19 +480,28 @@ const cancelOrder = async (req, res) => {
       });
     }
 
-    order.status = 'Cancelled';
-    await order.save();
+    // Atomically transition from non-Cancelled/non-Delivered so duplicate cancellations cannot double-restore stock
+    const cancelledOrder = await Order.findOneAndUpdate(
+      { _id: order._id, status: { $nin: ['Cancelled', 'Delivered'] } },
+      { $set: { status: 'Cancelled' } },
+      { new: true }
+    );
 
-    // Restore grocery stock when a grocery order is cancelled
-    if (order.type === 'grocery') {
-      for (const item of order.items || []) {
+    if (!cancelledOrder) {
+      return res.status(400).json({
+        success: false,
+        message: 'Order is already cancelled or delivered.',
+      });
+    }
+
+    // Restore grocery stock exactly once when a grocery order transitions to Cancelled
+    if (cancelledOrder.type === 'grocery') {
+      for (const item of cancelledOrder.items || []) {
         if (mongoose.Types.ObjectId.isValid(item.itemId)) {
-          const grocery = await GroceryItem.findById(item.itemId);
-          if (grocery && typeof grocery.stock === 'number') {
-            grocery.stock += Number(item.qty || 0);
-            if (grocery.stock > 0) grocery.inStock = true;
-            await grocery.save();
-          }
+          await GroceryItem.findByIdAndUpdate(item.itemId, {
+            $inc: { stock: Number(item.qty || 0), pooledOrders: -Number(item.qty || 0) },
+            $set: { inStock: true },
+          });
         }
       }
     }
@@ -466,7 +509,7 @@ const cancelOrder = async (req, res) => {
     return res.status(200).json({
       success: true,
       message: 'Order cancelled successfully.',
-      order,
+      order: cancelledOrder,
     });
   } catch (error) {
     console.error('Cancel order error:', error.message);

@@ -108,6 +108,12 @@ const orderSchema = new mongoose.Schema(
       },
     },
 
+    subtotal: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
+
     deliveryFee: {
       type: Number,
       default: 0,

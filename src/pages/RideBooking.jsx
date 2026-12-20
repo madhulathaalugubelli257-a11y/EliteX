@@ -18,7 +18,9 @@ export default function RideBooking() {
   const [loading, setLoading] = useState(true);
   const [toast, setToast] = useState(null);
   const [splitPeople, setSplitPeople] = useState(1);
+  const [seatsBooked, setSeatsBooked] = useState(1);
   const [booked, setBooked] = useState(false);
+  const [confirmedBooking, setConfirmedBooking] = useState(null);
   const [form, setForm] = useState({ pickup: '', note: '' });
 
   useEffect(() => {
@@ -57,7 +59,8 @@ export default function RideBooking() {
     );
   }
 
-  const splitFare = Math.ceil(ride.farePerSeat / splitPeople);
+  const totalRideFare = ride.farePerSeat * seatsBooked;
+  const splitFare = Math.ceil(totalRideFare / splitPeople);
 
   const handleBook = async (e) => {
     e.preventDefault();
@@ -71,9 +74,9 @@ export default function RideBooking() {
         pickupName: ride.from,
         destName: ride.to,
         vehicleName: ride.vehicle,
-        sharingLabel: splitPeople > 1 ? `Split (${splitPeople})` : 'Solo',
-        splitPeople,
-        fare: splitFare,
+        seatsBooked,
+        sharingLabel: splitPeople > 1 ? `${seatsBooked} seat(s) · Split (${splitPeople})` : `${seatsBooked} seat(s)`,
+        fare: totalRideFare,
         distance: ride.distance,
         driverName: ride.driverName,
         driverAvatar: ride.driverAvatar,
@@ -82,9 +85,11 @@ export default function RideBooking() {
         pickupPoint: form.pickup,
         note: form.note,
       };
-      await addRideBooking(booking);
+      const saved = await addRideBooking(booking);
+      setConfirmedBooking(saved);
+      setRide((prev) => (prev ? { ...prev, availableSeats: Math.max(0, prev.availableSeats - seatsBooked) } : prev));
       setBooked(true);
-      setToast({ message: `Ride booked! Driver ${ride.driverName} will be notified.`, type: 'success' });
+      setToast({ message: `Ride booked! Booking ID: ${saved.id}`, type: 'success' });
     } catch (error) {
       setToast({ message: error.message || 'Failed to book ride.', type: 'error' });
     }
@@ -98,10 +103,12 @@ export default function RideBooking() {
           <h2>Ride Booked!</h2>
           <p>Your ride with <strong>{ride.driverName}</strong> is confirmed.</p>
           <div className="booking-summary">
+            <div className="booking-row"><span>Booking ID</span><strong>{confirmedBooking?.id}</strong></div>
             <div className="booking-row"><span>From</span><strong>{ride.from}</strong></div>
             <div className="booking-row"><span>To</span><strong>{ride.to}</strong></div>
-            <div className="booking-row"><span>Time</span><strong>{ride.time}</strong></div>
-            <div className="booking-row"><span>Fare</span><strong>₹{splitFare}</strong></div>
+            <div className="booking-row"><span>Schedule</span><strong>{ride.date} · {ride.time}</strong></div>
+            <div className="booking-row"><span>Seats Booked</span><strong>{confirmedBooking?.seatsBooked || seatsBooked}</strong></div>
+            <div className="booking-row"><span>Total Fare</span><strong>₹{confirmedBooking?.totalFare ?? totalRideFare}</strong></div>
           </div>
           <div className="success-actions">
             <Link to="/ride" className="btn btn-secondary">Find More Rides</Link>
@@ -188,11 +195,11 @@ export default function RideBooking() {
                 </div>
                 <div className="split-result">
                   <div>
-                    <span>Total fare: <strong>₹{ride.farePerSeat}</strong></span>
+                    <span>Total fare ({seatsBooked} seat{seatsBooked > 1 ? 's' : ''}): <strong>₹{totalRideFare}</strong></span>
                   </div>
                   <div className="split-per-person">
                     Each pays: <strong>₹{splitFare}</strong>
-                    {splitPeople > 1 && <span className="split-saving"> (You save ₹{ride.farePerSeat - splitFare}!)</span>}
+                    {splitPeople > 1 && <span className="split-saving"> (Split across {splitPeople})</span>}
                   </div>
                 </div>
               </div>
@@ -213,6 +220,23 @@ export default function RideBooking() {
               </div>
 
               <form onSubmit={handleBook} className="auth-form">
+                <div className="input-group">
+                  <label htmlFor="seats-booked">Number of Seats</label>
+                  <input
+                    id="seats-booked"
+                    type="number"
+                    min={1}
+                    max={Math.max(1, Math.min(6, ride.availableSeats || 1))}
+                    className="input-field"
+                    value={seatsBooked}
+                    onChange={(e) =>
+                      setSeatsBooked(
+                        Math.max(1, Math.min(Math.max(1, ride.availableSeats || 1), Number(e.target.value) || 1))
+                      )
+                    }
+                    disabled={ride.availableSeats === 0}
+                  />
+                </div>
                 <div className="input-group">
                   <label htmlFor="pickup-point">Pickup Point *</label>
                   <input
@@ -239,8 +263,8 @@ export default function RideBooking() {
                 </div>
 
                 <div className="booking-fare-summary">
-                  <span>Fare to pay:</span>
-                  <strong className="booking-fare">₹{splitFare}</strong>
+                  <span>Total fare ({seatsBooked} seat{seatsBooked > 1 ? 's' : ''}):</span>
+                  <strong className="booking-fare">₹{totalRideFare}</strong>
                 </div>
 
                 <button

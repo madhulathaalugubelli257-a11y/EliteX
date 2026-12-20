@@ -5,11 +5,47 @@
  * creating ride bookings, and retrieving a user's ride booking history.
  */
 
+const crypto = require('crypto');
 const mongoose = require('mongoose');
 const Ride = require('../models/Ride');
 const RideBooking = require('../models/RideBooking');
 
 const escapeRegex = (text) => String(text).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/**
+ * Generate a collision-resistant human-readable booking number (e.g. ELX-RIDE-20261218-A81F2).
+ */
+const generateBookingNumber = () => {
+  const now = new Date();
+  const datePart = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}${String(
+    now.getDate()
+  ).padStart(2, '0')}`;
+  const alphabet = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+  const bytes = crypto.randomBytes(5);
+  let suffix = '';
+  for (let i = 0; i < 5; i += 1) {
+    suffix += alphabet[bytes[i] % alphabet.length];
+  }
+  return `ELX-RIDE-${datePart}-${suffix}`;
+};
+
+const createBookingWithUniqueNumber = async (bookingData, maxAttempts = 5) => {
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    try {
+      return await RideBooking.create({
+        ...bookingData,
+        bookingNumber: generateBookingNumber(),
+      });
+    } catch (error) {
+      const isDup =
+        error?.code === 11000 &&
+        (error?.keyPattern?.bookingNumber || String(error?.message || '').includes('bookingNumber'));
+      if (!isDup || attempt === maxAttempts) {
+        throw error;
+      }
+    }
+  }
+};
 
 /**
  * Helper to look up a ride by MongoDB ObjectId or legacyId ('ride1').
@@ -216,7 +252,17 @@ const createRide = async (req, res) => {
  * @access  Private
  */
 const createRideBooking = async (req, res) => {
+  let reservedRideId = null;
+  let reservedSeatsCount = 0;
+
   try {
+    if (req.user.role !== 'STUDENT') {
+      return res.status(403).json({
+        success: false,
+        message: 'Forbidden. Only student accounts can create ride bookings.',
+      });
+    }
+
     const {
       rideId,
       pickupName,
@@ -232,18 +278,22 @@ const createRideBooking = async (req, res) => {
       driverPlate,
       pickupPoint,
       note,
-      splitPeople,
+      seatsBooked: rawSeatsBooked,
+      travelDate,
+      travelTime,
     } = req.body || {};
 
-    if (!pickupName || !destName || (!rideId && fare === undefined) || !driverName) {
+    const seatsBooked = rawSeatsBooked !== undefined ? Number(rawSeatsBooked) : 1;
+    if (!Number.isInteger(seatsBooked) || seatsBooked < 1 || seatsBooked > 6) {
       return res.status(400).json({
         success: false,
-        message: 'pickupName, destName, fare, and driverName are required.',
+        message: 'seatsBooked must be a whole number between 1 and 6.',
       });
     }
 
     let linkedRide = null;
-    let verifiedFare = Number(fare);
+    let verifiedFarePerSeat = Number(fare);
+    let verifiedTotalFare = 0;
 
     if (rideId) {
       const targetRide = await findRideByIdOrLegacy(String(rideId));
@@ -261,42 +311,71 @@ const createRideBooking = async (req, res) => {
         });
       }
 
-      // Atomically reserve 1 seat only if at least 1 seat is currently available
+      // Atomically reserve the requested number of seats only when enough seats are available
       linkedRide = await Ride.findOneAndUpdate(
-        { _id: targetRide._id, availableSeats: { $gte: 1 } },
-        { $inc: { availableSeats: -1 } },
+        { _id: targetRide._id, availableSeats: { $gte: seatsBooked } },
+        { $inc: { availableSeats: -seatsBooked } },
         { new: true }
       );
 
       if (!linkedRide) {
         return res.status(400).json({
           success: false,
-          message: 'No seats left on this ride.',
+          message: `Insufficient seats available. Requested ${seatsBooked}, available: ${targetRide.availableSeats}.`,
         });
       }
 
-      const splitCount = Math.max(1, Math.min(6, parseInt(splitPeople, 10) || 1));
-      verifiedFare = Math.ceil(Number(linkedRide.farePerSeat) / splitCount);
+      reservedRideId = linkedRide._id;
+      reservedSeatsCount = seatsBooked;
+
+      verifiedFarePerSeat = Number(linkedRide.farePerSeat);
+      verifiedTotalFare = verifiedFarePerSeat * seatsBooked;
+    } else {
+      if (!pickupName || !destName || fare === undefined || !driverName) {
+        return res.status(400).json({
+          success: false,
+          message: 'pickupName, destName, fare, and driverName are required.',
+        });
+      }
+      if (Number.isNaN(verifiedFarePerSeat) || verifiedFarePerSeat < 0) {
+        return res.status(400).json({
+          success: false,
+          message: 'Fare must be a valid non-negative number.',
+        });
+      }
+      verifiedTotalFare = verifiedFarePerSeat * seatsBooked;
     }
 
-    const booking = await RideBooking.create({
-      bookingNumber: `RIDE-${Date.now()}-${Math.floor(100 + Math.random() * 900)}`,
+    const now = new Date();
+    const booking = await createBookingWithUniqueNumber({
       user: req.user.id,
+      studentName: req.user.name,
+      studentEmail: req.user.email,
+      studentPhone: req.user.phone || '',
       ride: linkedRide ? linkedRide._id : null,
-      pickupName,
-      destName,
-      vehicleName: vehicleName || (linkedRide ? linkedRide.vehicle : ''),
-      sharingLabel: sharingLabel || 'Solo',
-      fare: verifiedFare,
-      distance: distance ? String(distance) : (linkedRide ? linkedRide.distance : ''),
+      driverUser: linkedRide?.driverUser || null,
+      pickupName: linkedRide ? linkedRide.from : String(pickupName).trim(),
+      destName: linkedRide ? linkedRide.to : String(destName).trim(),
+      travelDate: linkedRide ? linkedRide.date : travelDate || now.toLocaleDateString('en-IN'),
+      travelTime:
+        linkedRide
+          ? linkedRide.time
+          : travelTime || now.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' }),
+      seatsBooked,
+      farePerSeat: verifiedFarePerSeat,
+      totalFare: verifiedTotalFare,
+      fare: verifiedTotalFare,
+      vehicleName: linkedRide ? linkedRide.vehicle : vehicleName || '',
+      sharingLabel: sharingLabel || (seatsBooked > 1 ? `${seatsBooked} Seats` : 'Solo'),
+      distance: linkedRide ? linkedRide.distance : distance ? String(distance) : '',
       eta: Number(eta) || 5,
-      driverName,
-      driverAvatar: driverAvatar || '🧑‍🦱',
-      driverRating: Number(driverRating) || 4.8,
-      driverPlate: driverPlate || (linkedRide ? linkedRide.vehicleNumber : ''),
-      pickupPoint: pickupPoint || '',
-      note: note || '',
-      bookedAt: new Date().toLocaleString('en-IN'),
+      driverName: linkedRide ? linkedRide.driverName : String(driverName).trim(),
+      driverAvatar: linkedRide ? linkedRide.driverAvatar : driverAvatar || '🧑‍🦱',
+      driverRating: linkedRide ? linkedRide.driverRating : Number(driverRating) || 4.8,
+      driverPlate: linkedRide ? linkedRide.vehicleNumber : driverPlate || '',
+      pickupPoint: pickupPoint ? String(pickupPoint).trim() : '',
+      note: note ? String(note).trim() : '',
+      bookedAt: now.toLocaleString('en-IN'),
       status: 'Confirmed',
     });
 
@@ -306,6 +385,13 @@ const createRideBooking = async (req, res) => {
       booking,
     });
   } catch (error) {
+    // Roll back reserved seats so failed transactions never leave inconsistent seat counts
+    if (reservedRideId && reservedSeatsCount > 0) {
+      await Ride.findByIdAndUpdate(reservedRideId, {
+        $inc: { availableSeats: reservedSeatsCount },
+      }).catch(() => {});
+    }
+
     if (error.name === 'ValidationError') {
       const firstMessage = Object.values(error.errors)[0]?.message || 'Invalid booking data.';
       return res.status(400).json({ success: false, message: firstMessage });
@@ -325,6 +411,13 @@ const createRideBooking = async (req, res) => {
  */
 const getMyRideBookings = async (req, res) => {
   try {
+    if (req.user.role !== 'STUDENT') {
+      return res.status(403).json({
+        success: false,
+        message: 'Forbidden. Only student accounts can retrieve personal ride booking history.',
+      });
+    }
+
     const bookings = await RideBooking.find({ user: req.user.id }).sort({ createdAt: -1 });
     return res.status(200).json({
       success: true,
@@ -337,6 +430,153 @@ const getMyRideBookings = async (req, res) => {
       success: false,
       message: 'Server error fetching ride bookings.',
     });
+  }
+};
+
+/**
+ * @desc    Get a single ride booking (passenger owner, ride driver, or ADMIN)
+ * @route   GET /api/rides/bookings/:id
+ * @access  Private
+ */
+const getRideBookingById = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const booking = mongoose.Types.ObjectId.isValid(id)
+      ? await RideBooking.findById(id)
+      : await RideBooking.findOne({ bookingNumber: id });
+
+    if (!booking) {
+      return res.status(404).json({ success: false, message: 'Ride booking not found.' });
+    }
+
+    const isOwner = booking.user.toString() === req.user.id;
+    const isDriver = booking.driverUser && booking.driverUser.toString() === req.user.id;
+    const isAdmin = req.user.role === 'ADMIN';
+
+    if (!isOwner && !isDriver && !isAdmin) {
+      return res.status(403).json({
+        success: false,
+        message: 'Forbidden. You can only view your own ride bookings.',
+      });
+    }
+
+    return res.status(200).json({
+      success: true,
+      booking,
+    });
+  } catch (error) {
+    console.error('Get ride booking by ID error:', error.message);
+    return res.status(500).json({ success: false, message: 'Server error fetching ride booking.' });
+  }
+};
+
+/**
+ * @desc    Get all bookings for a ride published by the logged-in driver (or ADMIN)
+ * @route   GET /api/rides/:id/bookings
+ * @access  Private (Ride driver owner or ADMIN)
+ */
+const getDriverRideBookings = async (req, res) => {
+  try {
+    const ride = await findRideByIdOrLegacy(req.params.id);
+    if (!ride) {
+      return res.status(404).json({ success: false, message: 'Ride not found.' });
+    }
+
+    if (req.user.role !== 'ADMIN' && ride.driverUser?.toString() !== req.user.id) {
+      return res.status(403).json({
+        success: false,
+        message: 'Forbidden. Drivers can only view bookings for their own rides.',
+      });
+    }
+
+    const bookings = await RideBooking.find({ ride: ride._id }).sort({ createdAt: -1 });
+    return res.status(200).json({
+      success: true,
+      count: bookings.length,
+      bookings,
+    });
+  } catch (error) {
+    console.error('Get driver ride bookings error:', error.message);
+    return res.status(500).json({ success: false, message: 'Server error fetching ride bookings.' });
+  }
+};
+
+/**
+ * @desc    Allow a ride's driver (or ADMIN) to update booking status (Confirmed/Completed/Cancelled)
+ * @route   PUT /api/rides/bookings/:id/status
+ * @access  Private (Ride driver owner or ADMIN)
+ */
+const updateDriverBookingStatus = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { status } = req.body || {};
+
+    if (!mongoose.Types.ObjectId.isValid(id)) {
+      return res.status(400).json({ success: false, message: 'Invalid booking ID format.' });
+    }
+
+    if (!['Confirmed', 'Completed', 'Cancelled'].includes(status)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Status must be Confirmed, Completed, or Cancelled.',
+      });
+    }
+
+    const existing = await RideBooking.findById(id);
+    if (!existing) {
+      return res.status(404).json({ success: false, message: 'Ride booking not found.' });
+    }
+
+    let isRideDriver = existing.driverUser && existing.driverUser.toString() === req.user.id;
+    if (!isRideDriver && existing.ride) {
+      const parentRide = await Ride.findById(existing.ride);
+      if (parentRide && parentRide.driverUser?.toString() === req.user.id) {
+        isRideDriver = true;
+      }
+    }
+
+    if (req.user.role !== 'ADMIN' && !isRideDriver) {
+      return res.status(403).json({
+        success: false,
+        message: 'Forbidden. Drivers can only manage bookings associated with their own rides.',
+      });
+    }
+
+    if (status === 'Cancelled') {
+      const cancelled = await RideBooking.findOneAndUpdate(
+        { _id: existing._id, status: { $nin: ['Cancelled', 'Completed'] } },
+        { $set: { status: 'Cancelled' } },
+        { new: true }
+      );
+      if (!cancelled) {
+        return res.status(400).json({
+          success: false,
+          message: `Cannot cancel a booking that is already ${existing.status}.`,
+        });
+      }
+      if (cancelled.ride) {
+        const seatsToRestore = cancelled.seatsBooked || 1;
+        await Ride.findByIdAndUpdate(cancelled.ride, {
+          $inc: { availableSeats: seatsToRestore },
+        });
+      }
+      return res.status(200).json({
+        success: true,
+        message: 'Ride booking cancelled and seats restored.',
+        booking: cancelled,
+      });
+    }
+
+    existing.status = status;
+    await existing.save();
+    return res.status(200).json({
+      success: true,
+      message: 'Ride booking status updated.',
+      booking: existing,
+    });
+  } catch (error) {
+    console.error('Update driver booking status error:', error.message);
+    return res.status(500).json({ success: false, message: 'Server error updating booking status.' });
   }
 };
 
@@ -451,21 +691,31 @@ const cancelRideBooking = async (req, res) => {
       });
     }
 
-    booking.status = 'Cancelled';
-    await booking.save();
+    // Atomically transition status from Confirmed -> Cancelled so seats are restored strictly once
+    const cancelledBooking = await RideBooking.findOneAndUpdate(
+      { _id: booking._id, status: { $nin: ['Cancelled', 'Completed'] } },
+      { $set: { status: 'Cancelled' } },
+      { new: true }
+    );
 
-    if (booking.ride) {
-      const linkedRide = await Ride.findById(booking.ride);
-      if (linkedRide && linkedRide.availableSeats < linkedRide.totalSeats) {
-        linkedRide.availableSeats += 1;
-        await linkedRide.save();
-      }
+    if (!cancelledBooking) {
+      return res.status(400).json({
+        success: false,
+        message: 'Booking is already cancelled or completed.',
+      });
+    }
+
+    if (cancelledBooking.ride) {
+      const seatsToRestore = cancelledBooking.seatsBooked || 1;
+      await Ride.findByIdAndUpdate(cancelledBooking.ride, {
+        $inc: { availableSeats: seatsToRestore },
+      });
     }
 
     return res.status(200).json({
       success: true,
       message: 'Ride booking cancelled successfully.',
-      booking,
+      booking: cancelledBooking,
     });
   } catch (error) {
     console.error('Cancel ride booking error:', error.message);
@@ -481,5 +731,8 @@ module.exports = {
   deleteRide,
   createRideBooking,
   getMyRideBookings,
+  getRideBookingById,
+  getDriverRideBookings,
+  updateDriverBookingStatus,
   cancelRideBooking,
 };

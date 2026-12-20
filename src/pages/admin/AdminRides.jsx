@@ -86,7 +86,12 @@ export default function AdminRides() {
       b.driverName?.toLowerCase().includes(q) ||
       b.pickupName?.toLowerCase().includes(q) ||
       b.destName?.toLowerCase().includes(q) ||
-      b.user?.name?.toLowerCase().includes(q)
+      b.studentName?.toLowerCase().includes(q) ||
+      b.studentEmail?.toLowerCase().includes(q) ||
+      b.studentPhone?.toLowerCase().includes(q) ||
+      b.user?.name?.toLowerCase().includes(q) ||
+      b.user?.email?.toLowerCase().includes(q) ||
+      b.user?.phone?.toLowerCase().includes(q)
     );
   });
 
@@ -221,42 +226,64 @@ export default function AdminRides() {
             <table className="admin-table">
               <thead>
                 <tr>
-                  <th>Booking #</th>
+                  <th>Booking ID</th>
                   <th>Passenger</th>
-                  <th>Route</th>
+                  <th>Route &amp; Schedule</th>
                   <th>Driver</th>
-                  <th>Fare</th>
+                  <th>Seats &amp; Fare</th>
                   <th>Status</th>
                 </tr>
               </thead>
               <tbody>
-                {filteredBookings.map((b) => (
-                  <tr key={b._id}>
-                    <td><strong>{b.bookingNumber}</strong></td>
-                    <td>
-                      <div>{b.user?.name || 'Student'}</div>
-                      <small style={{ color: 'var(--text-muted)' }}>{b.user?.email}</small>
-                    </td>
-                    <td>
-                      <div>{b.pickupName} → {b.destName}</div>
-                      <small style={{ color: 'var(--text-muted)' }}>{b.vehicleName} · {b.sharingLabel}</small>
-                    </td>
-                    <td>{b.driverName}</td>
-                    <td><strong>₹{b.fare}</strong></td>
-                    <td>
-                      <select
-                        className="sort-select"
-                        value={b.status}
-                        onChange={(e) => handleBookingStatus(b, e.target.value)}
-                        style={{ padding: '5px 10px', fontSize: '0.78rem' }}
-                      >
-                        <option value="Confirmed">Confirmed</option>
-                        <option value="Completed">Completed</option>
-                        <option value="Cancelled">Cancelled</option>
-                      </select>
-                    </td>
-                  </tr>
-                ))}
+                {filteredBookings.map((b) => {
+                  const passengerName = b.studentName || b.user?.name || 'Student';
+                  const passengerEmail = b.studentEmail || b.user?.email || '—';
+                  const passengerPhone = b.studentPhone || b.user?.phone || '';
+                  const travelDate = b.travelDate || b.ride?.date || b.bookedAt;
+                  const travelTime = b.travelTime || b.ride?.time || '';
+                  const seats = b.seatsBooked || 1;
+                  const total = b.totalFare ?? b.fare;
+
+                  return (
+                    <tr key={b._id}>
+                      <td><strong>{b.bookingNumber}</strong></td>
+                      <td>
+                        <div><strong>{passengerName}</strong></div>
+                        <small style={{ color: 'var(--text-muted)', display: 'block' }}>{passengerEmail}</small>
+                        {passengerPhone && (
+                          <small style={{ color: 'var(--text-muted)' }}>📞 {passengerPhone}</small>
+                        )}
+                      </td>
+                      <td>
+                        <div>{b.pickupName} → {b.destName}</div>
+                        <small style={{ color: 'var(--text-muted)', display: 'block' }}>
+                          {travelDate} {travelTime}
+                        </small>
+                        <small style={{ color: 'var(--text-muted)' }}>{b.vehicleName} · {b.sharingLabel}</small>
+                      </td>
+                      <td>
+                        <div>{b.driverName}</div>
+                        {b.driverPlate && <small style={{ color: 'var(--text-muted)' }}>{b.driverPlate}</small>}
+                      </td>
+                      <td>
+                        <div><strong>₹{total}</strong></div>
+                        <small style={{ color: 'var(--text-muted)' }}>{seats} seat{seats > 1 ? 's' : ''}</small>
+                      </td>
+                      <td>
+                        <select
+                          className="sort-select"
+                          value={b.status}
+                          onChange={(e) => handleBookingStatus(b, e.target.value)}
+                          style={{ padding: '5px 10px', fontSize: '0.78rem' }}
+                        >
+                          <option value="Confirmed">Confirmed</option>
+                          <option value="Completed">Completed</option>
+                          <option value="Cancelled">Cancelled</option>
+                        </select>
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>

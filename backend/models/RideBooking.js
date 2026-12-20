@@ -22,10 +22,38 @@ const rideBookingSchema = new mongoose.Schema(
       index: true,
     },
 
+    // Authenticated student snapshot captured from req.user
+    studentName: {
+      type: String,
+      trim: true,
+      default: '',
+    },
+
+    studentEmail: {
+      type: String,
+      trim: true,
+      lowercase: true,
+      default: '',
+    },
+
+    studentPhone: {
+      type: String,
+      trim: true,
+      default: '',
+    },
+
     ride: {
       type: mongoose.Schema.Types.ObjectId,
       ref: 'Ride',
       default: null,
+      index: true,
+    },
+
+    driverUser: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'User',
+      default: null,
+      index: true,
     },
 
     pickupName: {
@@ -38,6 +66,36 @@ const rideBookingSchema = new mongoose.Schema(
       type: String,
       required: [true, 'Destination is required'],
       trim: true,
+    },
+
+    travelDate: {
+      type: String,
+      trim: true,
+      default: '',
+    },
+
+    travelTime: {
+      type: String,
+      trim: true,
+      default: '',
+    },
+
+    seatsBooked: {
+      type: Number,
+      default: 1,
+      min: [1, 'At least 1 seat must be booked'],
+    },
+
+    farePerSeat: {
+      type: Number,
+      default: 0,
+      min: [0, 'Fare per seat cannot be negative'],
+    },
+
+    totalFare: {
+      type: Number,
+      default: 0,
+      min: [0, 'Total fare cannot be negative'],
     },
 
     vehicleName: {

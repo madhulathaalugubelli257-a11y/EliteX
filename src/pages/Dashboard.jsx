@@ -21,9 +21,23 @@ const tips = [
 
 export default function Dashboard() {
   const { user } = useAuth();
-  const { orders, ordersLoading, ordersError, fetchOrders, foodCart, groceryCart, totalCartItems } = useCart();
+  const {
+    orders,
+    ordersLoading,
+    ordersError,
+    fetchOrders,
+    rideBookings,
+    rideBookingsLoading,
+    rideBookingsError,
+    fetchRideBookings,
+    cancelRideBooking,
+    foodCart,
+    groceryCart,
+    totalCartItems,
+  } = useCart();
 
   const recentOrders = orders.slice(0, 3);
+  const recentRideBookings = rideBookings.slice(0, 5);
   const greeting = new Date().getHours() < 12 ? '☀️ Good morning' :
                    new Date().getHours() < 17 ? '👋 Good afternoon' : '🌙 Good evening';
 
@@ -155,6 +169,73 @@ export default function Dashboard() {
             )}
           </section>
         </div>
+
+        {/* My Ride Bookings (persisted in MongoDB) */}
+        <section className="dash-section" style={{ marginTop: '24px' }}>
+          <div className="dash-section-header">
+            <h2 className="dash-section-title">🛵 My Ride Bookings</h2>
+            <Link to="/ride" className="dash-see-all">Book a ride →</Link>
+          </div>
+          {rideBookingsLoading ? (
+            <div className="dash-empty">
+              <p>Loading your ride bookings...</p>
+            </div>
+          ) : rideBookingsError ? (
+            <div className="dash-empty" role="alert">
+              <span>⚠️</span>
+              <p>{rideBookingsError}</p>
+              <button type="button" className="btn btn-primary btn-sm" onClick={fetchRideBookings}>
+                ↻ Retry
+              </button>
+            </div>
+          ) : recentRideBookings.length === 0 ? (
+            <div className="dash-empty">
+              <span>🛵</span>
+              <p>No ride bookings yet. Explore EliteRide to book your first trip!</p>
+              <Link to="/ride" className="btn btn-primary btn-sm">Explore Rides</Link>
+            </div>
+          ) : (
+            <div className="orders-mini-list">
+              {recentRideBookings.map((booking) => (
+                <div key={booking.id} className="order-mini-card">
+                  <div className="order-mini-icon">{booking.driverAvatar || '🛵'}</div>
+                  <div className="order-mini-info">
+                    <span className="order-mini-id">
+                      {booking.id} · {booking.pickupName} → {booking.destName}
+                    </span>
+                    <span className="order-mini-date">
+                      Driver: {booking.driverName} · {booking.seatsBooked || 1} seat{(booking.seatsBooked || 1) > 1 ? 's' : ''} ·{' '}
+                      {booking.travelDate || booking.bookedAt} {booking.travelTime || ''}
+                    </span>
+                  </div>
+                  <div className="order-mini-right" style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                    <span className="order-mini-total">₹{booking.totalFare ?? booking.fare}</span>
+                    <span
+                      className={`badge ${
+                        booking.status === 'Confirmed'
+                          ? 'badge-success'
+                          : booking.status === 'Cancelled'
+                          ? 'badge-danger'
+                          : 'badge-primary'
+                      }`}
+                    >
+                      {booking.status}
+                    </span>
+                    {booking.status === 'Confirmed' && (
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-secondary"
+                        onClick={() => cancelRideBooking(booking._id || booking.id)}
+                      >
+                        Cancel
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
       </div>
     </div>
   );

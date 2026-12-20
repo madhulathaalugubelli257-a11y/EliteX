@@ -872,6 +872,7 @@ const getAdminRides = async (req, res) => {
   try {
     const { search, route, pooling, isVerified } = req.query;
     const rideFilter = {};
+    const bookingFilter = {};
 
     if (route && route !== 'All') rideFilter.route = route;
     if (pooling === 'true') rideFilter.pooling = true;
@@ -887,12 +888,28 @@ const getAdminRides = async (req, res) => {
         { vehicle: pattern },
         { vehicleNumber: pattern },
       ];
+
+      const matchingUsers = await User.find({
+        $or: [{ name: pattern }, { email: pattern }, { phone: pattern }],
+      }).select('_id');
+
+      bookingFilter.$or = [
+        { bookingNumber: pattern },
+        { studentName: pattern },
+        { studentEmail: pattern },
+        { studentPhone: pattern },
+        { driverName: pattern },
+        { pickupName: pattern },
+        { destName: pattern },
+        ...(matchingUsers.length > 0 ? [{ user: { $in: matchingUsers.map((u) => u._id) } }] : []),
+      ];
     }
 
     const [rides, bookings] = await Promise.all([
       Ride.find(rideFilter).sort({ createdAt: -1 }),
-      RideBooking.find()
+      RideBooking.find(bookingFilter)
         .populate('user', 'name email phone')
+        .populate('ride', 'date time vehicleNumber')
         .sort({ createdAt: -1 }),
     ]);
 
@@ -995,15 +1012,45 @@ const updateRideBookingStatus = async (req, res) => {
       });
     }
 
+    const existingBooking = await RideBooking.findById(id);
+    if (!existingBooking) {
+      return res.status(404).json({ success: false, message: 'Ride booking not found.' });
+    }
+
+    if (status === 'Cancelled') {
+      const cancelled = await RideBooking.findOneAndUpdate(
+        { _id: id, status: { $ne: 'Cancelled' } },
+        { $set: { status: 'Cancelled' } },
+        { new: true, runValidators: true }
+      )
+        .populate('user', 'name email phone')
+        .populate('ride', 'date time vehicleNumber');
+
+      if (!cancelled) {
+        return res.status(400).json({ success: false, message: 'Ride booking is already cancelled.' });
+      }
+
+      if (cancelled.ride) {
+        const rideDocId = cancelled.ride._id || cancelled.ride;
+        await Ride.findByIdAndUpdate(rideDocId, {
+          $inc: { availableSeats: cancelled.seatsBooked || 1 },
+        });
+      }
+
+      return res.status(200).json({
+        success: true,
+        message: 'Ride booking cancelled and seats restored.',
+        booking: cancelled,
+      });
+    }
+
     const booking = await RideBooking.findByIdAndUpdate(
       id,
       { status },
       { new: true, runValidators: true }
-    ).populate('user', 'name email phone');
-
-    if (!booking) {
-      return res.status(404).json({ success: false, message: 'Ride booking not found.' });
-    }
+    )
+      .populate('user', 'name email phone')
+      .populate('ride', 'date time vehicleNumber');
 
     return res.status(200).json({
       success: true,

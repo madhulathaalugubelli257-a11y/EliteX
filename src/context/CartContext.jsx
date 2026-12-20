@@ -73,6 +73,8 @@ export function CartProvider({ children }) {
   const [ordersLoading, setOrdersLoading] = useState(false);
   const [ordersError, setOrdersError] = useState('');
   const [rideBookings, setRideBookings] = useState([]);
+  const [rideBookingsLoading, setRideBookingsLoading] = useState(false);
+  const [rideBookingsError, setRideBookingsError] = useState('');
   const [sosBookings, setSosBookings] = useState([]);
   const [sosLoading, setSosLoading] = useState(false);
   const [sosError, setSosError] = useState('');
@@ -104,6 +106,26 @@ export function CartProvider({ children }) {
       setOrdersError(err?.message || 'Unable to load your orders. Please try again.');
     } finally {
       setOrdersLoading(false);
+    }
+  }, [userId]);
+
+  const fetchRideBookings = useCallback(async () => {
+    if (!userId || !localStorage.getItem('elitex_token')) {
+      setRideBookings([]);
+      setRideBookingsLoading(false);
+      setRideBookingsError('');
+      return;
+    }
+    setRideBookingsLoading(true);
+    setRideBookingsError('');
+    try {
+      const data = await getMyRideBookingsApi();
+      setRideBookings(Array.isArray(data?.bookings) ? data.bookings.map(normalizeRideBooking) : []);
+    } catch (err) {
+      setRideBookings([]);
+      setRideBookingsError(err?.message || 'Unable to load your ride bookings.');
+    } finally {
+      setRideBookingsLoading(false);
     }
   }, [userId]);
 
@@ -168,14 +190,21 @@ export function CartProvider({ children }) {
       }
 
       if (token && (!user?.role || user.role === 'STUDENT')) {
+        setRideBookingsLoading(true);
         getMyRideBookingsApi()
           .then((data) => {
-            if (active && Array.isArray(data?.bookings)) {
-              setRideBookings(data.bookings.map(normalizeRideBooking));
+            if (active) {
+              setRideBookings(Array.isArray(data?.bookings) ? data.bookings.map(normalizeRideBooking) : []);
+              setRideBookingsError('');
+              setRideBookingsLoading(false);
             }
           })
-          .catch(() => {
-            if (active) setRideBookings([]);
+          .catch((err) => {
+            if (active) {
+              setRideBookings([]);
+              setRideBookingsError(err?.message || 'Unable to load your ride bookings.');
+              setRideBookingsLoading(false);
+            }
           });
 
         setSosLoading(true);
@@ -211,6 +240,8 @@ export function CartProvider({ children }) {
       setOrdersLoading(false);
       setOrdersError('');
       setRideBookings([]);
+      setRideBookingsLoading(false);
+      setRideBookingsError('');
       setSosBookings([]);
       setSosLoading(false);
       setSosError('');
@@ -383,6 +414,9 @@ export function CartProvider({ children }) {
         groceryCartTotal,
 
         rideBookings,
+        rideBookingsLoading,
+        rideBookingsError,
+        fetchRideBookings,
         addRideBooking,
         cancelRideBooking,
 
